@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <unordered_set>
+#include <vector>
 
 class KActionCategory;
 class KActionCollection;
@@ -58,8 +59,24 @@ public:
                       SilenceAction action, QStringList &skippedNames, const std::function<bool(int done, int total)> &progress = {});
 
 private:
+    /** @brief The undo and redo of many edits, kept as a list. Chaining thousands of edits into one undo function
+     *  nests a closure per edit, and copying that closure overflows the stack. */
+    class EditLog
+    {
+    public:
+        /** @brief Runs @p edit with fresh undo/redo functions and keeps them, even when it fails, so undo() reverts it too */
+        bool record(const std::function<bool(Fun &undo, Fun &redo)> &edit);
+        /** @brief Reverts every recorded edit, latest first */
+        Fun undo() const;
+        /** @brief Redoes every recorded edit, earliest first */
+        Fun redo() const;
+
+    private:
+        std::shared_ptr<std::vector<Fun>> m_undos = std::make_shared<std::vector<Fun>>();
+        std::shared_ptr<std::vector<Fun>> m_redos = std::make_shared<std::vector<Fun>>();
+    };
     /** @brief Closes the lifted @p removed spans of one clip: each remaining piece moves left once, with its partner on @p tracks,
      *  then the rest of @p tracks closes up in one move. @p step is called per piece; returning false stops. */
     static bool closeGaps(const std::shared_ptr<TimelineItemModel> &timeline, int audioTrack, const QVector<int> &tracks, int clipStart, int clipEnd,
-                          QVector<QPair<int, int>> removed, Fun &undo, Fun &redo, const std::function<bool()> &step);
+                          QVector<QPair<int, int>> removed, EditLog &log, const std::function<bool()> &step);
 };

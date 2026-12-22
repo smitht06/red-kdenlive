@@ -485,3 +485,27 @@ TEST_CASE("A clip that ends in silence closes up with the clip after it", "[sile
     REQUIRE(f.timeline->getClipPosition(second.first) == 70);
     REQUIRE(f.timeline->getClipPosition(second.second) == 70);
 }
+
+TEST_CASE("Thousands of silences make one undo step that does not overflow the stack", "[silence]")
+{
+    Fixture f;
+    // The 8-hour video had about 3000 silences: copying the undo step for them overflowed the stack
+    f.binId = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 30000);
+    auto av = f.insertAV(0);
+    QVector<FrameSpan> clipSpans;
+    for (int start = 5; start < 30000; start += 10) {
+        clipSpans.append({start, start + 5});
+    }
+    const int undoCount = f.undoStack->count();
+    QStringList skipped;
+    REQUIRE(SilenceRemover::apply(f.timeline, SilenceRemover::collectUnits(f.timeline, {av.first}), {clipSpans}, SilenceAction::RippleDelete, skipped));
+    REQUIRE(f.undoStack->count() == undoCount + 1);
+    const int audioTrack = f.timeline->getClipTrackId(av.second);
+    REQUIRE(f.timeline->getClipByPosition(audioTrack, 14999) > -1);
+    REQUIRE(f.timeline->getClipByPosition(audioTrack, 15000) == -1);
+    f.undoStack->undo();
+    REQUIRE(f.timeline->checkConsistency());
+    REQUIRE(f.timeline->getClipPlaytime(av.first) == 30000);
+    f.undoStack->redo();
+    REQUIRE(f.timeline->getClipByPosition(audioTrack, 15000) == -1);
+}

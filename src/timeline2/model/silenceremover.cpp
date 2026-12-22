@@ -116,8 +116,7 @@ bool SilenceRemover::apply(const std::shared_ptr<TimelineItemModel> &timeline, c
     total = std::max(1, total);
     int done = 0;
     const auto advance = [&](int steps) { return !progress || progress(done = std::min(total, done + steps), total); };
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
+    EditLog log;
     const double fps = pCore->getCurrentFps();
 
     // Edit the latest clips first so earlier positions stay valid while rippling
@@ -170,11 +169,15 @@ bool SilenceRemover::apply(const std::shared_ptr<TimelineItemModel> &timeline, c
                 continue;
             }
             if (action == SilenceAction::AddMarkers) {
-                ok = timeline->getGuideModel()->addRangeMarker(GenTime(start, fps), GenTime(end - start, fps), i18n("Silence"),
-                                                               KdenliveSettings::default_marker_type(), undo, redo);
+                ok = log.record([&](Fun &undo, Fun &redo) {
+                    return timeline->getGuideModel()->addRangeMarker(GenTime(start, fps), GenTime(end - start, fps), i18n("Silence"),
+                                                                     KdenliveSettings::default_marker_type(), undo, redo);
+                });
             } else {
                 // Only cut here: rippling each span on its own would move everything after it every time
-                ok = TimelineFunctions::extractZoneWithUndo(timeline, tracks, QPoint(start, end), true, -1, {}, undo, redo, false);
+                ok = log.record([&](Fun &undo, Fun &redo) {
+                    return TimelineFunctions::extractZoneWithUndo(timeline, tracks, QPoint(start, end), true, -1, {}, undo, redo, false);
+                });
                 removed << qMakePair(start, end);
             }
             if (!ok) {
@@ -188,7 +191,7 @@ bool SilenceRemover::apply(const std::shared_ptr<TimelineItemModel> &timeline, c
         }
         if (ok && action == SilenceAction::RippleDelete && !removed.isEmpty()) {
             const int unitLimit = unitStart + stepsPerSpan * int(spans.at(index).size());
-            ok = closeGaps(timeline, audioTrack, tracks, position, clipEnd, removed, undo, redo, [&]() { return advance(done < unitLimit ? 1 : 0); });
+            ok = closeGaps(timeline, audioTrack, tracks, position, clipEnd, removed, log, [&]() { return advance(done < unitLimit ? 1 : 0); });
         }
         if (!ok) {
             break;
@@ -200,17 +203,17 @@ bool SilenceRemover::apply(const std::shared_ptr<TimelineItemModel> &timeline, c
         }
     }
     if (!ok) {
-        undo();
+        log.undo()();
         return false;
     }
     if (changed) {
-        pCore->pushUndo(undo, redo, i18n("Remove silence"));
+        pCore->pushUndo(log.undo(), log.redo(), i18n("Remove silence"));
     }
     return true;
 }
 
 bool SilenceRemover::closeGaps(const std::shared_ptr<TimelineItemModel> &timeline, int audioTrack, const QVector<int> &tracks, int clipStart, int clipEnd,
-                               QVector<QPair<int, int>> removed, Fun &undo, Fun &redo, const std::function<bool()> &step)
+                               QVector<QPair<int, int>> removed, EditLog &log, const std::function<bool()> &step)
 {
     std::sort(removed.begin(), removed.end());
     int removedTotal = 0;
@@ -244,8 +247,11 @@ bool SilenceRemover::closeGaps(const std::shared_ptr<TimelineItemModel> &timelin
                 members << partner;
             }
             for (int member : std::as_const(members)) {
-                if (timeline->requestClipMove(member, timeline->getClipTrackId(member), start - removedBefore, false, true, true, true, undo, redo) !=
-                    TimelineModel::MoveSuccess) {
+                const bool moved = log.record([&](Fun &undo, Fun &redo) {
+                    return timeline->requestClipMove(member, timeline->getClipTrackId(member), start - removedBefore, false, true, true, true, undo, redo) ==
+                           TimelineModel::MoveSuccess;
+                });
+                if (!moved) {
                     return false;
                 }
             }
@@ -254,7 +260,50 @@ bool SilenceRemover::closeGaps(const std::shared_ptr<TimelineItemModel> &timelin
             return false;
         }
     }
-    return TimelineFunctions::removeSpace(timeline, QPoint(spaceEnd - removedTotal, spaceEnd), undo, redo, tracks, false);
+    return log.record([&](Fun &undo, Fun &redo) {
+        // removeSpace reverts itself when it fails, so its undo is only kept on success
+        Fun spaceUndo = []() { return true; };
+        Fun spaceRedo = []() { return true; };
+        if (!TimelineFunctions::removeSpace(timeline, QPoint(spaceEnd - removedTotal, spaceEnd), spaceUndo, spaceRedo, tracks, false)) {
+            return false;
+        }
+        undo = spaceUndo;
+        redo = spaceRedo;
+        return true;
+    });
+}
+
+bool SilenceRemover::EditLog::record(const std::function<bool(Fun &, Fun &)> &edit)
+{
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    const bool ok = edit(undo, redo);
+    m_undos->push_back(std::move(undo));
+    m_redos->push_back(std::move(redo));
+    return ok;
+}
+
+Fun SilenceRemover::EditLog::undo() const
+{
+    return [undos = m_undos]() {
+        bool ok = true;
+        for (auto it = undos->rbegin(); it != undos->rend(); ++it) {
+            ok = (*it)() && ok;
+        }
+        return ok;
+    };
+}
+
+Fun SilenceRemover::EditLog::redo() const
+{
+    return [redos = m_redos]() {
+        for (const Fun &redo : std::as_const(*redos)) {
+            if (!redo()) {
+                return false;
+            }
+        }
+        return true;
+    };
 }
 
 int SilenceRemover::channelsForClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)
