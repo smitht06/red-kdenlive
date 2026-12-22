@@ -1834,9 +1834,6 @@ void TextBasedEdit::setupTimelineMode()
             monitor->requestSeek(frame);
         }
     });
-    if (Monitor *monitor = pCore->getMonitor(Kdenlive::ProjectMonitor)) {
-        connect(monitor->getControllerProxy(), &MonitorProxy::positionChanged, m_timelinePanel, &TimelineTextPanel::setPlayhead);
-    }
 }
 
 void TextBasedEdit::setTimelineMode(bool enabled)
@@ -1871,6 +1868,10 @@ void TextBasedEdit::openTimelineClip(const std::shared_ptr<TimelineItemModel> &t
     }
     m_timelineQueue.clear();
     setTimelineMode(true);
+    // The project monitor does not exist yet when this widget is built, so follow its playhead from here
+    if (Monitor *monitor = pCore->getMonitor(Kdenlive::ProjectMonitor)) {
+        connect(monitor->getControllerProxy(), &MonitorProxy::positionChanged, m_timelinePanel, &TimelineTextPanel::setPlayhead, Qt::UniqueConnection);
+    }
     auto session = std::make_unique<TextEditSession>(timeline, clipId);
     if (session->groupTag().isEmpty()) {
         m_timelinePanel->setSession(nullptr);
