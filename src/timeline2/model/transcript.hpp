@@ -1,0 +1,53 @@
+/*
+    SPDX-FileCopyrightText: 2026 Kdenlive contributors
+    SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+*/
+
+#pragma once
+
+#include <QByteArray>
+#include <QPair>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <memory>
+
+class ProjectClip;
+
+/** @brief One recognised word, timed in seconds of the source file */
+struct TranscriptWord
+{
+    QString text;
+    double start{0.};
+    double end{0.};
+    /** @brief True for the first word of a sentence */
+    bool sentenceStart{false};
+};
+
+enum class SpeechEngine { None, Whisper, Vosk };
+
+/** @brief The word-timed transcript of a clip's source, as used by the Speech Editor's timeline mode.
+ *  It is stored as JSON in its own bin clip property, apart from the bin-mode transcript. */
+class Transcript
+{
+public:
+    /** @brief The bin clip property holding the transcript */
+    static const QString property;
+
+    SpeechEngine engine{SpeechEngine::None};
+    /** @brief Words sorted by start time */
+    QVector<TranscriptWord> words;
+    /** @brief Transcribed source frames, inclusive, sorted and merged */
+    QVector<QPair<int, int>> covered;
+
+    QByteArray toJson() const;
+    static Transcript fromJson(const QByteArray &json);
+    /** @brief The parts of source frames [@p sourceIn, @p sourceOut] that were never transcribed */
+    QVector<QPair<int, int>> missingRanges(int sourceIn, int sourceOut) const;
+    /** @brief Adds the words transcribed for source frames @p range, replacing any words already in that range */
+    void merge(const QVector<TranscriptWord> &newWords, QPair<int, int> range, double fps);
+    /** @brief Reads the transcript stored on @p clip; empty when there is none */
+    static Transcript load(const std::shared_ptr<ProjectClip> &clip);
+    /** @brief Stores the transcript on @p clip, without an undo entry */
+    void save(const std::shared_ptr<ProjectClip> &clip) const;
+};

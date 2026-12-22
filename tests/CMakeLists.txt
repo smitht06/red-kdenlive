@@ -48,6 +48,7 @@ set(KdenliveTest_SOURCES
     timelinepreviewtest.cpp
     timelinepreviewtestb.cpp
     timewarptest.cpp
+    transcripttest.cpp
     titlertest.cpp
     treetest.cpp
     trimmingtest.cpp
