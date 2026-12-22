@@ -231,9 +231,10 @@ if (APPLE)
 # Apple app package
 set_target_properties(kdenlive PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/../data/Info.plist)
 set_target_properties(kdenlive PROPERTIES
-    MACOSX_BUNDLE_DISPLAY_NAME "Kdenlive"
-    MACOSX_BUNDLE_BUNDLE_NAME "Kdenlive"
-    MACOSX_BUNDLE_LONG_VERSION_STRING "Kdenlive ${KDENLIVE_VERSION}"
+    OUTPUT_NAME "${KDENLIVE_MACOS_BUNDLE_NAME}"
+    MACOSX_BUNDLE_DISPLAY_NAME "${KDENLIVE_MACOS_BUNDLE_NAME}"
+    MACOSX_BUNDLE_BUNDLE_NAME "${KDENLIVE_MACOS_BUNDLE_NAME}"
+    MACOSX_BUNDLE_LONG_VERSION_STRING "${KDENLIVE_MACOS_BUNDLE_NAME} ${KDENLIVE_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${RELEASE_SERVICE_VERSION_MAJOR}.${RELEASE_SERVICE_VERSION_MINOR}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${KDENLIVE_VERSION}"
     MACOSX_BUNDLE_GUI_IDENTIFIER "org.kde.Kdenlive"
@@ -248,7 +249,7 @@ if(APPLE AND MACOS_LINK_PREFIX_FREI0R)
     # so an unpackaged install links that folder to the prefix's frei0r plugins.
     install(CODE "
         set(_frei0r \"${CMAKE_INSTALL_PREFIX}/plugins/frei0r-1\")
-        set(_link \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${KDE_INSTALL_BINDIR}/kdenlive.app/Contents/PlugIns/frei0r-1\")
+        set(_link \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${KDE_INSTALL_BINDIR}/${KDENLIVE_MACOS_BUNDLE_NAME}.app/Contents/PlugIns/frei0r-1\")
         if(EXISTS \"\${_frei0r}\" AND NOT EXISTS \"\${_link}\")
             message(STATUS \"Linking: \${_link} -> \${_frei0r}\")
             get_filename_component(_dir \"\${_link}\" DIRECTORY)

@@ -57,7 +57,7 @@ Window {
     visible: true
     color: "transparent"
     flags: Qt.Window | Qt.FramelessWindowHint
-    title: "Kdenlive"
+    title: "EditSyn"
     minimumWidth: splashContent.implicitWidth
     minimumHeight: splashContent.implicitHeight
     width: splashContent.implicitWidth
@@ -653,7 +653,7 @@ Window {
                     id: kdenliveid
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    text: KI18n.i18n("Kdenlive") + " " + splash.version
+                    text: "EditSyn " + splash.version
                 }
 
             }
@@ -676,7 +676,7 @@ Window {
                     anchors.left: parent.left
                     anchors.leftMargin: 10
                     anchors.right: restartButton.left
-                    text: KI18n.i18n("Kdenlive crashed on last start. Reset config and restart?")
+                    text: KI18n.i18n("EditSyn crashed on last start. Reset config and restart?")
                     Layout.alignment: Qt.AlignVCenter
                     wrapMode: Text.Wrap
                 }
@@ -821,7 +821,7 @@ Window {
                         Layout.fillWidth: true
                         textFormat: Text.StyledText
                         horizontalAlignment: Text.AlignJustify
-                        text: KI18n.i18n("<h3>Welcome to Kdenlive Quick Setup</h3>")
+                        text: KI18n.i18n("<h3>Welcome to EditSyn Quick Setup</h3>")
                     }
 
                     Switch {
@@ -1065,7 +1065,7 @@ Window {
                             anchors.rightMargin: parent.radius * 2
                             Label {
                                 id: restartWelcomeLabel
-                                text: KI18n.i18n("Kdenlive crashed on last start. Reset config and restart?")
+                                text: KI18n.i18n("EditSyn crashed on last start. Reset config and restart?")
                                 Layout.alignment: Qt.AlignVCenter
                                 wrapMode: Text.Wrap
                             }

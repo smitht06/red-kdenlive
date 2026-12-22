@@ -148,7 +148,7 @@ Window {
             anchors.right: buttonBar.right
             anchors.rightMargin: 10
             anchors.verticalCenter: buttonBar.verticalCenter
-            text: KI18n.i18n("Kdenlive") + " " + splash.version
+            text: "EditSyn " + splash.version
         }
         MouseArea {
             anchors.fill: parent
@@ -198,7 +198,7 @@ Window {
                 anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.right: restartButton.left
-                text: KI18n.i18n("Kdenlive crashed on last start.")
+                text: KI18n.i18n("EditSyn crashed on last start.")
                 Layout.alignment: Qt.AlignVCenter
                 wrapMode: Text.Wrap
             }

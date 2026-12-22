@@ -37,7 +37,9 @@ option(USE_DBUS "Build components using DBus" ${USE_DBUS_DEFAULT})
 option(BUILD_DESIGNERPLUGIN "Build plugin for Qt Designer" OFF)
 if(APPLE)
     # For a development install outside a packaged bundle (e.g. KDE Craft). Leave OFF when packaging.
-    option(MACOS_LINK_PREFIX_FREI0R "Link the install prefix frei0r plugins and Kdenlive scripts into kdenlive.app" OFF)
+    option(MACOS_LINK_PREFIX_FREI0R "Link the install prefix frei0r plugins and Kdenlive scripts into the app bundle" OFF)
+    # The bundle carries the fork's name (EditSyn.app); internal names (settings, data folders) stay "kdenlive".
+    set(KDENLIVE_MACOS_BUNDLE_NAME "EditSyn")
 endif()
 
 # Minimum versions of main dependencies.
@@ -239,7 +241,7 @@ if(APPLE AND MACOS_LINK_PREFIX_FREI0R)
     # Other data folders are left alone: the first "effects" folder found is treated as the user's custom effects folder.
     install(CODE "
         set(_scripts \"${CMAKE_INSTALL_PREFIX}/${KDE_INSTALL_DATADIR}/kdenlive/scripts\")
-        set(_link \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${KDE_INSTALL_BINDIR}/kdenlive.app/Contents/Resources/scripts\")
+        set(_link \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${KDE_INSTALL_BINDIR}/${KDENLIVE_MACOS_BUNDLE_NAME}.app/Contents/Resources/scripts\")
         if(EXISTS \"\${_scripts}\" AND NOT EXISTS \"\${_link}\" AND NOT IS_SYMLINK \"\${_link}\")
             message(STATUS \"Linking: \${_link} -> \${_scripts}\")
             get_filename_component(_dir \"\${_link}\" DIRECTORY)
