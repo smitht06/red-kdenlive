@@ -13,10 +13,12 @@
 
 class KMessageWidget;
 class QAction;
+class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSpinBox;
 class QTextEdit;
+class QToolButton;
 
 /** @brief The Speech Editor's timeline mode: the live transcript of one timeline clip, where deleting, muting or bleeping
  *  words edits the clip */
@@ -47,6 +49,11 @@ public:
     /** @brief Enables the load button only while @p timeline's selection is one clip or one A/V pair */
     void followSelection(const std::shared_ptr<TimelineItemModel> &timeline);
     QPushButton *loadButton();
+    QLineEdit *searchBox();
+    QToolButton *nextButton();
+    QToolButton *previousButton();
+    /** @brief "3 of 12", "12 matches" or "No matches" */
+    QLabel *matchLabel();
 
 public Q_SLOTS:
     /** @brief Rebuilds the transcript from the words still in the timeline */
@@ -76,6 +83,16 @@ private:
     QSpinBox *m_margin;
     KMessageWidget *m_message;
     QLineEdit *m_search;
+    QToolButton *m_next;
+    QToolButton *m_previous;
+    QLabel *m_matchLabel;
+    /** @brief Visible indexes of the words matching the search, and the one Next/Previous went to (-1: none yet) */
+    QVector<int> m_matches;
+    int m_currentMatch{-1};
+    /** @brief Goes to the next (@p step 1) or previous (-1) match: selects it, scrolls to it and seeks to it */
+    void goToMatch(int step);
+    void updateMatchLabel();
+    void setFontSize(double size);
     QAction *m_installWhisper;
     QTimer m_refreshTimer;
     QVector<WordRange> m_ranges;

@@ -20,9 +20,12 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QSpinBox>
 #include <QTextEdit>
+#include <QToolButton>
 
 namespace {
 struct PanelFixture
@@ -236,4 +239,94 @@ TEST_CASE("The Speech Editor lets go of a timeline clip when its sequence or pro
     REQUIRE(panel->session());
     edit.closeTimelineSession();
     REQUIRE_FALSE(panel->session());
+}
+
+namespace {
+// The extra selection covering document positions [from, to), or nullptr
+const QTextEdit::ExtraSelection *selectionAt(const QList<QTextEdit::ExtraSelection> &selections, int from, int to)
+{
+    for (const auto &s : selections) {
+        if (s.cursor.selectionStart() == from && s.cursor.selectionEnd() == to) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+} // namespace
+
+TEST_CASE("Search matches are highlighted, not underlined, in another colour than the playing word", "[textedit]")
+{
+    PanelFixture f;
+    const int audio = f.clipWithWords({QStringLiteral("alpha"), QStringLiteral("beta"), QStringLiteral("alpha")}, {{10, 20}, {30, 40}, {50, 60}}, 100);
+    TimelineTextPanel panel;
+    panel.setSession(std::make_unique<TextEditSession>(f.timeline, audio));
+    panel.searchBox()->setText(QStringLiteral("alpha"));
+    panel.setPlayhead(135);
+    const auto selections = panel.view()->extraSelections();
+    const auto *first = selectionAt(selections, panel.wordPosition(0), panel.wordPosition(0) + 5);
+    const auto *third = selectionAt(selections, panel.wordPosition(2), panel.wordPosition(2) + 5);
+    const auto *playing = selectionAt(selections, panel.wordPosition(1), panel.wordPosition(1) + 4);
+    REQUIRE(first);
+    REQUIRE(third);
+    REQUIRE(playing);
+    REQUIRE(first->format.background().color() != playing->format.background().color());
+    QTextCursor cursor(panel.view()->document());
+    cursor.setPosition(panel.wordPosition(0) + 1);
+    REQUIRE_FALSE(cursor.charFormat().fontUnderline());
+    // Clearing the search removes the match highlights
+    panel.searchBox()->clear();
+    REQUIRE(panel.view()->extraSelections().size() == 1);
+}
+
+TEST_CASE("Next and Previous go through the matches, select them and seek to them", "[textedit]")
+{
+    PanelFixture f;
+    const int audio = f.clipWithWords({QStringLiteral("alpha"), QStringLiteral("beta"), QStringLiteral("alpha")}, {{10, 20}, {30, 40}, {50, 60}}, 100);
+    TimelineTextPanel panel;
+    panel.setSession(std::make_unique<TextEditSession>(f.timeline, audio));
+    QList<int> seek;
+    QObject::connect(&panel, &TimelineTextPanel::seekRequested, [&seek](int frame) { seek << frame; });
+    panel.searchBox()->setText(QStringLiteral("alpha"));
+    REQUIRE(panel.matchLabel()->text() == i18np("%1 match", "%1 matches", 2));
+    panel.nextButton()->click();
+    REQUIRE(panel.view()->textCursor().selectionStart() == panel.wordPosition(0));
+    REQUIRE(panel.view()->textCursor().selectedText() == QStringLiteral("alpha"));
+    REQUIRE(seek.last() == 110);
+    REQUIRE(panel.matchLabel()->text() == i18n("%1 of %2", 1, 2));
+    panel.nextButton()->click();
+    REQUIRE(panel.view()->textCursor().selectionStart() == panel.wordPosition(2));
+    REQUIRE(seek.last() == 150);
+    panel.nextButton()->click(); // wraps around
+    REQUIRE(panel.view()->textCursor().selectionStart() == panel.wordPosition(0));
+    panel.previousButton()->click(); // wraps back
+    REQUIRE(panel.view()->textCursor().selectionStart() == panel.wordPosition(2));
+    REQUIRE(panel.matchLabel()->text() == i18n("%1 of %2", 2, 2));
+    // Enter in the search box goes to the next match, Shift+Enter to the previous one
+    key(panel.searchBox(), Qt::Key_Return, QStringLiteral("\r"));
+    REQUIRE(panel.view()->textCursor().selectionStart() == panel.wordPosition(0));
+    QKeyEvent shiftEnter(QEvent::KeyPress, Qt::Key_Return, Qt::ShiftModifier, QStringLiteral("\r"));
+    QApplication::sendEvent(panel.searchBox(), &shiftEnter);
+    REQUIRE(panel.view()->textCursor().selectionStart() == panel.wordPosition(2));
+    panel.searchBox()->setText(QStringLiteral("zeta"));
+    REQUIRE(panel.matchLabel()->text() == i18n("No matches"));
+}
+
+TEST_CASE("The transcript text is larger than the interface and zooms with Ctrl", "[textedit]")
+{
+    const double saved = KdenliveSettings::subtitleEditFontSize();
+    KdenliveSettings::setSubtitleEditFontSize(0);
+    {
+        TimelineTextPanel panel;
+        const double base = panel.font().pointSizeF();
+        REQUIRE(panel.view()->document()->defaultFont().pointSizeF() >= base * 1.4);
+        const double before = panel.view()->document()->defaultFont().pointSizeF();
+        QKeyEvent zoomIn(QEvent::KeyPress, Qt::Key_Plus, Qt::ControlModifier, QStringLiteral("+"));
+        QApplication::sendEvent(panel.view(), &zoomIn);
+        REQUIRE(panel.view()->document()->defaultFont().pointSizeF() > before);
+        REQUIRE(KdenliveSettings::subtitleEditFontSize() == panel.view()->document()->defaultFont().pointSizeF());
+        QKeyEvent zoomOut(QEvent::KeyPress, Qt::Key_Minus, Qt::ControlModifier, QStringLiteral("-"));
+        QApplication::sendEvent(panel.view(), &zoomOut);
+        REQUIRE(panel.view()->document()->defaultFont().pointSizeF() == before);
+    }
+    KdenliveSettings::setSubtitleEditFontSize(saved);
 }

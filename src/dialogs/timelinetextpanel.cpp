@@ -25,7 +25,9 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextEdit>
+#include <QToolButton>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <limits>
 
 TimelineTextPanel::TimelineTextPanel(QWidget *parent)
@@ -68,13 +70,36 @@ TimelineTextPanel::TimelineTextPanel(QWidget *parent)
     m_view->installEventFilter(this);
     m_view->viewport()->installEventFilter(this);
     connect(m_view, &QTextEdit::customContextMenuRequested, this, &TimelineTextPanel::showContextMenu);
+    // The match Next/Previous goes to is the selection: orange, unlike the playing word, which uses the accent colour
+    QPalette viewPalette = m_view->palette();
+    for (auto group : {QPalette::Active, QPalette::Inactive}) {
+        viewPalette.setColor(group, QPalette::Highlight, QColor(255, 150, 50));
+        viewPalette.setColor(group, QPalette::HighlightedText, Qt::black);
+    }
+    m_view->setPalette(viewPalette);
+    setFontSize(KdenliveSettings::subtitleEditFontSize() > 0 ? KdenliveSettings::subtitleEditFontSize() : font().pointSizeF() * 1.5);
     layout->addWidget(m_view, 1);
 
     auto *searchRow = new QHBoxLayout;
     m_search = new QLineEdit(this);
     m_search->setPlaceholderText(i18n("Find words…"));
     m_search->setClearButtonEnabled(true);
+    m_search->installEventFilter(this);
     searchRow->addWidget(m_search, 1);
+    m_previous = new QToolButton(this);
+    m_previous->setIcon(QIcon::fromTheme(QStringLiteral("go-up")));
+    m_previous->setToolTip(i18n("Previous match (Shift+Enter)"));
+    m_previous->setEnabled(false);
+    connect(m_previous, &QToolButton::clicked, this, [this]() { goToMatch(-1); });
+    m_next = new QToolButton(this);
+    m_next->setIcon(QIcon::fromTheme(QStringLiteral("go-down")));
+    m_next->setToolTip(i18n("Next match (Enter)"));
+    m_next->setEnabled(false);
+    connect(m_next, &QToolButton::clicked, this, [this]() { goToMatch(1); });
+    m_matchLabel = new QLabel(this);
+    searchRow->addWidget(m_previous);
+    searchRow->addWidget(m_next);
+    searchRow->addWidget(m_matchLabel);
     auto *deleteAll = new QPushButton(i18n("Delete All Matches"), this);
     auto *muteAll = new QPushButton(i18n("Mute All Matches"), this);
     auto *bleepAll = new QPushButton(i18n("Bleep All Matches"), this);
@@ -96,7 +121,10 @@ TimelineTextPanel::TimelineTextPanel(QWidget *parent)
             report(m_session->bleepMatches(m_search->text(), message), message);
         }
     });
-    connect(m_search, &QLineEdit::textChanged, this, [this]() { refresh(); });
+    connect(m_search, &QLineEdit::textChanged, this, [this]() {
+        m_currentMatch = -1;
+        refresh();
+    });
     searchRow->addWidget(deleteAll);
     searchRow->addWidget(muteAll);
     searchRow->addWidget(bleepAll);
@@ -209,22 +237,27 @@ void TimelineTextPanel::refresh()
 {
     m_ranges.clear();
     m_untranscribed.clear();
+    m_matches.clear();
     const int scroll = m_view->verticalScrollBar() ? m_view->verticalScrollBar()->value() : 0;
     m_view->clear();
     if (!m_session) {
+        updateMatchLabel();
+        updateHighlight();
         return;
     }
     const auto words = m_session->visibleWords();
     const auto gaps = m_session->untranscribedSpans();
     const Transcript &transcript = m_session->transcript();
-    QVector<int> matched;
     if (!m_search->text().trimmed().isEmpty()) {
-        matched = m_session->matches(m_search->text());
+        m_matches = m_session->matches(m_search->text());
+    }
+    if (m_currentMatch >= m_matches.size()) {
+        m_currentMatch = -1;
     }
     const KColorScheme scheme(palette().currentColorGroup(), KColorScheme::View);
     QTextCharFormat plain;
     QTextCharFormat filler;
-    filler.setBackground(scheme.background(KColorScheme::NeutralBackground));
+    filler.setForeground(scheme.foreground(KColorScheme::InactiveText));
     filler.setToolTip(i18n("Filler word"));
     QTextCharFormat muted;
     muted.setFontStrikeOut(true);
@@ -286,9 +319,6 @@ void TimelineTextPanel::refresh()
         } else if (Transcript::isFiller(transcript.words.at(v.word).text)) {
             format = filler;
         }
-        if (matched.contains(i)) {
-            format.setFontUnderline(true);
-        }
         const int from = cursor.position();
         cursor.insertText(transcript.words.at(v.word).text, format);
         m_ranges << WordRange{from, cursor.position()};
@@ -302,7 +332,87 @@ void TimelineTextPanel::refresh()
     if (m_highlighted >= m_ranges.size()) {
         m_highlighted = -1;
     }
+    updateMatchLabel();
     updateHighlight();
+}
+
+QLineEdit *TimelineTextPanel::searchBox()
+{
+    return m_search;
+}
+
+QToolButton *TimelineTextPanel::nextButton()
+{
+    return m_next;
+}
+
+QToolButton *TimelineTextPanel::previousButton()
+{
+    return m_previous;
+}
+
+QLabel *TimelineTextPanel::matchLabel()
+{
+    return m_matchLabel;
+}
+
+void TimelineTextPanel::updateMatchLabel()
+{
+    m_next->setEnabled(!m_matches.isEmpty());
+    m_previous->setEnabled(!m_matches.isEmpty());
+    if (m_search->text().trimmed().isEmpty() || !m_session) {
+        m_matchLabel->clear();
+    } else if (m_matches.isEmpty()) {
+        m_matchLabel->setText(i18n("No matches"));
+    } else if (m_currentMatch >= 0) {
+        m_matchLabel->setText(i18n("%1 of %2", m_currentMatch + 1, m_matches.size()));
+    } else {
+        m_matchLabel->setText(i18np("%1 match", "%1 matches", m_matches.size()));
+    }
+}
+
+void TimelineTextPanel::goToMatch(int step)
+{
+    if (m_matches.isEmpty() || !m_session) {
+        return;
+    }
+    const int count = int(m_matches.size());
+    if (m_currentMatch < 0) {
+        // Start from the word playing now
+        if (step > 0) {
+            m_currentMatch = 0;
+            while (m_currentMatch < count && m_matches.at(m_currentMatch) <= m_highlighted) {
+                ++m_currentMatch;
+            }
+            m_currentMatch %= count;
+        } else {
+            m_currentMatch = count - 1;
+            while (m_currentMatch >= 0 && m_highlighted >= 0 && m_matches.at(m_currentMatch) >= m_highlighted) {
+                --m_currentMatch;
+            }
+            m_currentMatch = (m_currentMatch + count) % count;
+        }
+    } else {
+        m_currentMatch = (m_currentMatch + step + count) % count;
+    }
+    const int word = m_matches.at(m_currentMatch);
+    if (word < m_ranges.size()) {
+        QTextCursor cursor(m_view->document());
+        cursor.setPosition(m_ranges.at(word).from);
+        cursor.setPosition(m_ranges.at(word).to, QTextCursor::KeepAnchor);
+        m_view->setTextCursor(cursor);
+        m_view->ensureCursorVisible();
+    }
+    updateMatchLabel();
+    Q_EMIT seekRequested(m_session->wordStartFrame(word));
+}
+
+void TimelineTextPanel::setFontSize(double size)
+{
+    size = std::clamp(size, 6., 72.);
+    QFont font = m_view->document()->defaultFont();
+    font.setPointSizeF(size);
+    m_view->document()->setDefaultFont(font);
 }
 
 void TimelineTextPanel::setPlayhead(int frame)
@@ -317,6 +427,18 @@ void TimelineTextPanel::setPlayhead(int frame)
 void TimelineTextPanel::updateHighlight()
 {
     QList<QTextEdit::ExtraSelection> selections;
+    // Search matches in yellow, like a browser's find
+    for (int word : std::as_const(m_matches)) {
+        if (word < m_ranges.size()) {
+            QTextEdit::ExtraSelection selection;
+            selection.cursor = QTextCursor(m_view->document());
+            selection.cursor.setPosition(m_ranges.at(word).from);
+            selection.cursor.setPosition(m_ranges.at(word).to, QTextCursor::KeepAnchor);
+            selection.format.setBackground(QColor(255, 222, 89));
+            selection.format.setForeground(Qt::black);
+            selections << selection;
+        }
+    }
     if (m_highlighted >= 0 && m_highlighted < m_ranges.size()) {
         QTextEdit::ExtraSelection selection;
         selection.cursor = QTextCursor(m_view->document());
@@ -466,8 +588,27 @@ void TimelineTextPanel::chooseBleepSound()
 
 bool TimelineTextPanel::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == m_view && event->type() == QEvent::KeyPress) {
+    if (watched == m_search && event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+            goToMatch(key->modifiers() & Qt::ShiftModifier ? -1 : 1);
+            return true;
+        }
+    } else if (watched == m_view && event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->modifiers() & Qt::ControlModifier) {
+            const double size = m_view->document()->defaultFont().pointSizeF();
+            if (key->key() == Qt::Key_Plus || key->key() == Qt::Key_Equal) {
+                setFontSize(size + 1);
+                KdenliveSettings::setSubtitleEditFontSize(m_view->document()->defaultFont().pointSizeF());
+                return true;
+            }
+            if (key->key() == Qt::Key_Minus) {
+                setFontSize(size - 1);
+                KdenliveSettings::setSubtitleEditFontSize(m_view->document()->defaultFont().pointSizeF());
+                return true;
+            }
+        }
         if (key->key() == Qt::Key_Delete || key->key() == Qt::Key_Backspace) {
             deleteSelection();
             return true;
@@ -476,6 +617,14 @@ bool TimelineTextPanel::eventFilter(QObject *watched, QEvent *event)
             return true;
         }
     } else if (watched == m_view->viewport()) {
+        if (event->type() == QEvent::Wheel && (static_cast<QWheelEvent *>(event)->modifiers() & Qt::ControlModifier)) {
+            const int delta = static_cast<QWheelEvent *>(event)->angleDelta().y();
+            if (delta != 0) {
+                setFontSize(m_view->document()->defaultFont().pointSizeF() + (delta > 0 ? 1 : -1));
+                KdenliveSettings::setSubtitleEditFontSize(m_view->document()->defaultFont().pointSizeF());
+            }
+            return true;
+        }
         if (event->type() == QEvent::MouseButtonPress) {
             m_pressPos = static_cast<QMouseEvent *>(event)->position().toPoint();
         } else if (event->type() == QEvent::MouseButtonRelease) {
