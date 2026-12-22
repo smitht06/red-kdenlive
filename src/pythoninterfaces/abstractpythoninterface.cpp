@@ -294,8 +294,10 @@ QString AbstractPythonInterface::systemPythonExec()
 {
 #ifdef Q_OS_WIN
     const QString pythonName = QStringLiteral("python");
+    const QString path = QStandardPaths::findExecutable(pythonName);
 #else
     QString pythonName = QStringLiteral("python3");
+    const QStringList searchPaths = pythonSearchPaths(qEnvironmentVariable("PATH"));
     for (auto i = m_dependencies.cbegin(), end = m_dependencies.cend(); i != end; ++i) {
         QFile deps(i.key());
         if (deps.open(QIODevice::ReadOnly)) {
@@ -305,7 +307,7 @@ QString AbstractPythonInterface::systemPythonExec()
                 if (line.startsWith(QStringLiteral("#python"))) {
                     QStringList compatiblePython = line.section(QLatin1Char('#'), 1).split(QLatin1Char(','), Qt::SkipEmptyParts);
                     for (auto &p : compatiblePython) {
-                        const QString compatPath = QStandardPaths::findExecutable(p);
+                        const QString compatPath = QStandardPaths::findExecutable(p.trimmed(), searchPaths);
                         if (!compatPath.isEmpty()) {
                             return compatPath;
                         }
@@ -320,8 +322,8 @@ QString AbstractPythonInterface::systemPythonExec()
         }
         deps.close();
     }
+    const QString path = QStandardPaths::findExecutable(pythonName, searchPaths);
 #endif
-    const QString path = QStandardPaths::findExecutable(pythonName);
     if (path.isEmpty()) {
         setStatus(Broken);
         Q_EMIT setupError(i18n("Cannot find %1, please install it on your system.\n"
@@ -330,6 +332,20 @@ QString AbstractPythonInterface::systemPythonExec()
                                pythonName));
     }
     return path;
+}
+
+QStringList AbstractPythonInterface::pythonSearchPaths(const QString &pathEnv)
+{
+    QStringList paths = pathEnv.split(QDir::listSeparator(), Qt::SkipEmptyParts);
+#ifdef Q_OS_MACOS
+    for (const QString &dir :
+         {QStringLiteral("/opt/homebrew/bin"), QStringLiteral("/usr/local/bin"), QStringLiteral("/Library/Frameworks/Python.framework/Versions/Current/bin")}) {
+        if (!paths.contains(dir)) {
+            paths << dir;
+        }
+    }
+#endif
+    return paths;
 }
 
 bool AbstractPythonInterface::useSystemPython()

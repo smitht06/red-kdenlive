@@ -56,6 +56,9 @@ public:
     virtual PythonExec venvPythonExecs(bool checkPip = false);
     virtual bool useSystemPython();
     QString systemPythonExec();
+    /** @brief Folders searched for a system Python: those of @p pathEnv (a PATH value), then, on macOS, where Homebrew and
+     *  python.org install it, since an app started from Finder only gets PATH=/usr/bin:/bin:/usr/sbin:/sbin */
+    static QStringList pythonSearchPaths(const QString &pathEnv);
     void proposeMaybeUpdate(const QString &dependency, const QString &minVersion);
     void runConcurrentScript(const QString &script, QStringList args, bool feedback = false);
     /** @brief Python venv setup in progress. */
