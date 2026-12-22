@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include "editlog.hpp"
 #include "silencedetector.hpp"
+#include "silenceremover.hpp"
 #include "transcript.hpp"
 
 #include <QPair>
@@ -82,6 +84,11 @@ public:
     TextEditResult deleteMatches(const QString &query, int margin, QString &message);
     /** @brief Ripple-deletes every "No speech" span, as one undo entry "Remove silence" */
     TextEditResult removeNoSpeech(int margin, QString &message);
+    /** @brief Silences visibleWords()[@p visibleIndexes]: the clip and its partner are cut at each word's edges and the word's audio
+     *  piece is disabled, as one undo entry "Mute words". Words overlapping a same-track mix are skipped. */
+    TextEditResult muteWords(const QVector<int> &visibleIndexes, QString &message);
+    /** @brief Mutes every match of @p query */
+    TextEditResult muteMatches(const QString &query, QString &message);
     /** @brief Indexes into visibleWords() of every match of @p query */
     QVector<int> matches(const QString &query) const;
 
@@ -92,6 +99,14 @@ protected:
     QVector<QPair<int, int>> mixRegions() const;
     /** @brief Spreads timeline cuts [start, end) over the audio pieces */
     CutPlan spread(const QVector<QPair<int, int>> &cuts) const;
+    /** @brief The piece and its partner as one edit unit, whatever the piece's state; skip says why it cannot be edited */
+    SilenceUnit unitFor(int piece) const;
+    /** @brief The tagged audio piece playing at @p frame, -1 if none */
+    int pieceAt(int frame) const;
+    /** @brief Words of @p visibleIndexes that overlap a same-track mix, sorted */
+    QVector<int> wordsInMix(const QVector<VisibleWord> &words, const QVector<int> &visibleIndexes) const;
+    /** @brief Muted words: cuts @p targets out as pieces and disables them, recording every edit in @p log */
+    bool muteInto(const QVector<VisibleWord> &targets, EditLog &log, QString &message);
     /** @brief Ripple-deletes the spans of @p plan as one undo entry */
     TextEditResult applyPlan(const CutPlan &plan, const QString &undoText, QString &message);
     std::shared_ptr<TimelineItemModel> m_timeline;

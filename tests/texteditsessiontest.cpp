@@ -496,3 +496,107 @@ TEST_CASE("TE-37 Delete all matches removes every match in one undo step", "[tex
     f.undoStack->undo();
     REQUIRE(visibleTexts(session) == texts);
 }
+
+namespace {
+int disabledPieces(TextEditSession &s, const std::shared_ptr<TimelineItemModel> &timeline)
+{
+    int count = 0;
+    for (int piece : s.audioPieces()) {
+        if (KdenliveTests::getClipPtr(timeline, piece)->clipState() == PlaylistState::Disabled) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+QStringList mutedTexts(TextEditSession &s)
+{
+    QStringList result;
+    for (const auto &v : s.visibleWords()) {
+        if (v.muted) {
+            result << s.transcript().words.at(v.word).text;
+        }
+    }
+    return result;
+}
+} // namespace
+
+TEST_CASE("TE-38 TE-39 muting all matches silences the words without moving anything", "[textedit]")
+{
+    TextFixture f;
+    QStringList texts;
+    for (int i = 0; i < 3; ++i) {
+        texts << QStringLiteral("word%1").arg(i) << QStringLiteral("darn");
+    }
+    f.setTexts(texts);
+    auto av = f.insertAV(0);
+    auto next = f.insertAV(500);
+    TextEditSession session(f.timeline, av.first);
+    const int undoCount = f.undoStack->count();
+    QString message;
+    REQUIRE(session.muteMatches(QStringLiteral("darn"), message) == TextEditResult::Done);
+    REQUIRE(f.undoStack->count() == undoCount + 1);
+    REQUIRE(mutedTexts(session) == QStringList({QStringLiteral("darn"), QStringLiteral("darn"), QStringLiteral("darn")}));
+    REQUIRE(disabledPieces(session, f.timeline) == 3);
+    // Every muted piece lines up with its word; the video stays enabled
+    for (const auto &v : session.visibleWords()) {
+        if (v.muted) {
+            REQUIRE(f.timeline->getClipPosition(v.audioClipId) == v.start);
+            REQUIRE(f.timeline->getClipPosition(v.audioClipId) + f.timeline->getClipPlaytime(v.audioClipId) == v.end);
+            const int video = f.timeline->getClipSplitPartner(v.audioClipId);
+            REQUIRE(video > -1);
+            REQUIRE(KdenliveTests::getClipPtr(f.timeline, video)->clipState() != PlaylistState::Disabled);
+        }
+    }
+    REQUIRE(totalPlaytime(session, f.timeline) == 500);
+    REQUIRE(f.timeline->getClipPosition(next.first) == 500);
+    REQUIRE(visibleTexts(session) == texts);
+    // TE-39 one undo restores the audio
+    f.undoStack->undo();
+    REQUIRE(disabledPieces(session, f.timeline) == 0);
+    REQUIRE(mutedTexts(session).isEmpty());
+}
+
+TEST_CASE("TE-41 muting selected words mutes only those", "[textedit]")
+{
+    TextFixture f;
+    f.setTexts({QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c"), QStringLiteral("d")});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    QString message;
+    REQUIRE(session.muteWords({1, 2}, message) == TextEditResult::Done);
+    REQUIRE(mutedTexts(session) == QStringList({QStringLiteral("b"), QStringLiteral("c")}));
+}
+
+TEST_CASE("TE-40 a muted word can be deleted like any other", "[textedit]")
+{
+    TextFixture f;
+    f.setTexts({QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    QString message;
+    REQUIRE(session.muteWords({1}, message) == TextEditResult::Done);
+    REQUIRE(session.deleteWords({1}, 2, i18n("Delete words"), message) == TextEditResult::Done);
+    REQUIRE(visibleTexts(session) == QStringList({QStringLiteral("a"), QStringLiteral("c")}));
+    REQUIRE(disabledPieces(session, f.timeline) == 0);
+    REQUIRE(f.timeline->checkConsistency());
+}
+
+TEST_CASE("TE-51 mute skips a word inside a mix", "[textedit]")
+{
+    TextFixture f;
+    auto av1 = f.insertAV(100);
+    REQUIRE(f.timeline->requestItemResize(av1.first, 80, true, true) == 80);
+    auto av2 = f.insertAV(180);
+    REQUIRE(f.timeline->requestItemResize(av2.first, 100, true, true) == 100);
+    REQUIRE(f.timeline->requestItemResize(av2.first, 90, false, true) == 90);
+    REQUIRE(f.timeline->requestItemResize(av1.first, 90, true, true) == 90);
+    REQUIRE(f.timeline->mixClip(av2.first));
+    const int mixStart = f.timeline->getClipPosition(av2.first);
+    f.setWords({{40, 50}, {mixStart - 100 + 1, mixStart - 100 + 3}});
+    TextEditSession session(f.timeline, av1.second);
+    QString message;
+    REQUIRE(session.muteWords({0, 1}, message) == TextEditResult::SkippedMix);
+    REQUIRE_FALSE(message.isEmpty());
+    REQUIRE(mutedTexts(session) == QStringList({QStringLiteral("w0")}));
+}

@@ -9,6 +9,7 @@
 #include "core.h"
 #include "editlog.hpp"
 #include "silenceremover.hpp"
+#include "timelinefunctions.hpp"
 #include "timelineitemmodel.hpp"
 #include "trackmodel.hpp"
 
@@ -176,6 +177,7 @@ QVector<VisibleWord> TextEditSession::visibleWords() const
         v.start = std::clamp(int(std::lround(tStart)), piece.position, piece.position + piece.playtime - 1);
         v.end = std::clamp(int(std::lround(tEnd)), v.start + 1, piece.position + piece.playtime);
         v.audioClipId = piece.id;
+        v.muted = piece.disabled;
         result << v;
     }
     std::stable_sort(result.begin(), result.end(), [](const VisibleWord &a, const VisibleWord &b) { return a.start < b.start; });
@@ -249,20 +251,10 @@ CutPlan TextEditSession::planDelete(const QVector<int> &visibleIndexes, int marg
     }
     const int clipStart = m_timeline->getClipPosition(pieces.first());
     const int clipEnd = m_timeline->getClipPosition(pieces.last()) + m_timeline->getClipPlaytime(pieces.last());
-    const auto regions = mixRegions();
+    const QVector<int> skipped = wordsInMix(words, visibleIndexes);
     QVector<bool> deleted(words.size(), false);
-    QVector<int> skipped;
     for (int index : visibleIndexes) {
-        if (index < 0 || index >= words.size() || deleted.at(index)) {
-            continue;
-        }
-        const auto &w = words.at(index);
-        const bool inMix = std::any_of(regions.cbegin(), regions.cend(), [&w](const QPair<int, int> &r) { return w.start < r.second && w.end > r.first; });
-        if (inMix) {
-            if (!skipped.contains(index)) {
-                skipped << index;
-            }
-        } else {
+        if (index >= 0 && index < words.size() && !skipped.contains(index)) {
             deleted[index] = true;
         }
     }
@@ -283,7 +275,6 @@ CutPlan TextEditSession::planDelete(const QVector<int> &visibleIndexes, int marg
         i = j;
     }
     CutPlan plan = spread(cuts);
-    std::sort(skipped.begin(), skipped.end());
     plan.skippedInMix = skipped;
     return plan;
 }
@@ -322,11 +313,7 @@ TextEditResult TextEditSession::applyPlan(const CutPlan &plan, const QString &un
     QVector<SilenceUnit> units;
     QVector<QVector<FrameSpan>> spans;
     for (const auto &entry : plan.spans) {
-        const auto found = SilenceRemover::collectUnits(m_timeline, {entry.first});
-        if (found.size() != 1) {
-            message = i18n("The clip cannot be cut here.");
-            return TextEditResult::Refused;
-        }
+        const QVector<SilenceUnit> found{unitFor(entry.first)};
         if (found.first().skip != SilenceUnit::None) {
             switch (found.first().skip) {
             case SilenceUnit::LockedPartner:
@@ -399,4 +386,134 @@ TextEditResult TextEditSession::deleteMatches(const QString &query, int margin, 
 TextEditResult TextEditSession::removeNoSpeech(int margin, QString &message)
 {
     return applyPlan(planNoSpeech(margin), i18n("Remove silence"), message);
+}
+
+SilenceUnit TextEditSession::unitFor(int piece) const
+{
+    SilenceUnit unit;
+    unit.audioClipId = piece;
+    unit.memberIds << piece;
+    const int partner = m_timeline->getClipSplitPartner(piece);
+    if (partner > -1) {
+        unit.memberIds << partner;
+    }
+    for (int member : std::as_const(unit.memberIds)) {
+        if (m_timeline->getClipPtr(member)->hasTimeRemap()) {
+            unit.skip = SilenceUnit::TimeRemap;
+            return unit;
+        }
+    }
+    for (int member : std::as_const(unit.memberIds)) {
+        if (m_timeline->getTrackById_const(m_timeline->getClipTrackId(member))->isLocked()) {
+            unit.skip = SilenceUnit::LockedPartner;
+            return unit;
+        }
+    }
+    if (partner > -1 && (m_timeline->getClipPosition(partner) != m_timeline->getClipPosition(piece) ||
+                         m_timeline->getClipPlaytime(partner) != m_timeline->getClipPlaytime(piece))) {
+        unit.skip = SilenceUnit::OffsetPartner;
+    }
+    return unit;
+}
+
+int TextEditSession::pieceAt(int frame) const
+{
+    for (int piece : audioPieces()) {
+        const int start = m_timeline->getClipPosition(piece);
+        if (frame >= start && frame < start + m_timeline->getClipPlaytime(piece)) {
+            return piece;
+        }
+    }
+    return -1;
+}
+
+QVector<int> TextEditSession::wordsInMix(const QVector<VisibleWord> &words, const QVector<int> &visibleIndexes) const
+{
+    const auto regions = mixRegions();
+    QVector<int> inMix;
+    for (int index : visibleIndexes) {
+        if (index < 0 || index >= words.size() || inMix.contains(index)) {
+            continue;
+        }
+        const auto &w = words.at(index);
+        if (std::any_of(regions.cbegin(), regions.cend(), [&w](const QPair<int, int> &r) { return w.start < r.second && w.end > r.first; })) {
+            inMix << index;
+        }
+    }
+    std::sort(inMix.begin(), inMix.end());
+    return inMix;
+}
+
+bool TextEditSession::muteInto(const QVector<VisibleWord> &targets, EditLog &log, QString &message)
+{
+    for (const auto &t : targets) {
+        const SilenceUnit unit = unitFor(t.audioClipId);
+        if (unit.skip != SilenceUnit::None) {
+            message = unit.skip == SilenceUnit::LockedPartner ? i18n("The clip cannot be changed: one of its tracks is locked.")
+                                                              : i18n("The clip cannot be changed here.");
+            return false;
+        }
+    }
+    const auto cutAt = [this, &log](int frame) {
+        const int piece = pieceAt(frame);
+        if (piece < 0 || m_timeline->getClipPosition(piece) == frame) {
+            return true;
+        }
+        return log.record([&](Fun &undo, Fun &redo) { return TimelineFunctions::requestClipCut(m_timeline, piece, frame, undo, redo); });
+    };
+    for (const auto &t : targets) {
+        if (!cutAt(t.start) || !cutAt(t.end)) {
+            message = i18n("The clip could not be cut.");
+            return false;
+        }
+        const int piece = pieceAt(t.start);
+        if (piece < 0) {
+            message = i18n("The clip could not be cut.");
+            return false;
+        }
+        if (m_timeline->getClipPtr(piece)->clipState() == PlaylistState::Disabled) {
+            continue;
+        }
+        if (!log.record([&](Fun &undo, Fun &redo) { return TimelineFunctions::changeClipState(m_timeline, piece, PlaylistState::Disabled, undo, redo); })) {
+            message = i18n("The clip could not be muted.");
+            return false;
+        }
+    }
+    return true;
+}
+
+TextEditResult TextEditSession::muteWords(const QVector<int> &visibleIndexes, QString &message)
+{
+    const auto words = visibleWords();
+    const QVector<int> skipped = wordsInMix(words, visibleIndexes);
+    QVector<VisibleWord> targets;
+    for (int index : visibleIndexes) {
+        if (index >= 0 && index < words.size() && !skipped.contains(index) && !words.at(index).muted) {
+            targets << words.at(index);
+        }
+    }
+    const QString mixMessage = i18n("Words inside a mix cannot be muted or bleeped.");
+    if (targets.isEmpty()) {
+        if (!skipped.isEmpty()) {
+            message = mixMessage;
+            return TextEditResult::SkippedMix;
+        }
+        return TextEditResult::Nothing;
+    }
+    EditLog log;
+    if (!muteInto(targets, log, message)) {
+        log.undo()();
+        return TextEditResult::Refused;
+    }
+    pCore->pushUndo(log.undo(), log.redo(), i18n("Mute words"));
+    if (!skipped.isEmpty()) {
+        message = mixMessage;
+        return TextEditResult::SkippedMix;
+    }
+    return TextEditResult::Done;
+}
+
+TextEditResult TextEditSession::muteMatches(const QString &query, QString &message)
+{
+    return muteWords(matches(query), message);
 }
