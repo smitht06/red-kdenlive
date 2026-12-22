@@ -171,3 +171,39 @@ TEST_CASE("TE-9 the job only transcribes the used range", "[textedit]")
     REQUIRE(vosk.contains(QStringLiteral("--in_point=10")));
     REQUIRE(vosk.contains(QStringLiteral("--out_point=10")));
 }
+
+TEST_CASE("TE-30 filler words are sounds only", "[textedit]")
+{
+    const QStringList words = QStringLiteral("Um, so the umbrella, uhh, broke").split(QLatin1Char(' '));
+    REQUIRE(Transcript::isFiller(words.at(0)));
+    REQUIRE_FALSE(Transcript::isFiller(words.at(1)));
+    REQUIRE_FALSE(Transcript::isFiller(words.at(3)));
+    REQUIRE(Transcript::isFiller(words.at(4)));
+    REQUIRE_FALSE(Transcript::isFiller(words.at(5)));
+    for (const char *filler : {"um", "uh", "er", "erm", "ah", "hmm", "mm", "Ummm", "hmmm", "Errr.", "Ahh!", "mmm"}) {
+        INFO(filler);
+        REQUIRE(Transcript::isFiller(QString::fromLatin1(filler)));
+    }
+    for (const char *word : {"m", "a", "like", "so", "her", "hum", "umbrella", "ermine", ""}) {
+        INFO(word);
+        REQUIRE_FALSE(Transcript::isFiller(QString::fromLatin1(word)));
+    }
+    REQUIRE(Transcript::normalized(QStringLiteral("\"Hello,\"")) == QStringLiteral("hello"));
+}
+
+TEST_CASE("TE-35 search matches whole words only", "[textedit]")
+{
+    const auto matches = Transcript::findMatches({QStringLiteral("Hell,"), QStringLiteral("hello,"), QStringLiteral("shell")}, QStringLiteral("hell"));
+    REQUIRE(matches.size() == 1);
+    REQUIRE(matches.at(0) == QVector<int>({0}));
+    REQUIRE(Transcript::findMatches({QStringLiteral("a")}, QStringLiteral("  ")).isEmpty());
+}
+
+TEST_CASE("TE-36 a phrase matches consecutive words only", "[textedit]")
+{
+    const QStringList words = QStringLiteral("oh my god it is my god").split(QLatin1Char(' '));
+    const auto matches = Transcript::findMatches(words, QStringLiteral("Oh my God!"));
+    REQUIRE(matches.size() == 1);
+    REQUIRE(matches.at(0) == QVector<int>({0, 1, 2}));
+    REQUIRE(Transcript::findMatches(words, QStringLiteral("my god")).size() == 2);
+}

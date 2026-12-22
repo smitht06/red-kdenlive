@@ -62,4 +62,11 @@ public:
     /** @brief The speech script arguments that transcribe source seconds [@p inSec, @p outSec] of @p source */
     static QStringList jobArguments(SpeechEngine engine, const QString &script, const QString &source, double inSec, double outSec, const QString &model,
                                     const QString &modelDir, const QString &language, const QString &tmpWav);
+
+    /** @brief @p word in lower case, without the punctuation around it */
+    static QString normalized(const QString &word);
+    /** @brief True for a filler sound: um, uh, er, erm, ah, hmm, mm and their stretched spellings */
+    static bool isFiller(const QString &word);
+    /** @brief Every run of consecutive @p words equal to the words of @p query, ignoring case and punctuation; each match lists word indexes */
+    static QVector<QVector<int>> findMatches(const QStringList &words, const QString &query);
 };

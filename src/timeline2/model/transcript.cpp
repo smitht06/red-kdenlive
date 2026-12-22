@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <algorithm>
 
 const QString Transcript::property = QStringLiteral("kdenlive:timelinetranscript");
@@ -228,4 +229,58 @@ QStringList Transcript::jobArguments(SpeechEngine engine, const QString &script,
     return {
         script,  QStringLiteral("--model_directory=%1").arg(modelDir), QStringLiteral("--model=%1").arg(model), QStringLiteral("--src=\"%1\"").arg(source), in,
         duration};
+}
+
+QString Transcript::normalized(const QString &word)
+{
+    int first = 0;
+    int last = int(word.size()) - 1;
+    while (first <= last && !word.at(first).isLetterOrNumber()) {
+        ++first;
+    }
+    while (last >= first && !word.at(last).isLetterOrNumber()) {
+        --last;
+    }
+    return word.mid(first, last - first + 1).toLower();
+}
+
+bool Transcript::isFiller(const QString &word)
+{
+    static const QRegularExpression fillers(QStringLiteral("^(u+m+|u+h+|e+r+m*|a+h+|h+m+|m{2,})$"));
+    return fillers.match(normalized(word)).hasMatch();
+}
+
+QVector<QVector<int>> Transcript::findMatches(const QStringList &words, const QString &query)
+{
+    QStringList wanted;
+    for (const QString &part : query.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+        const QString n = normalized(part);
+        if (!n.isEmpty()) {
+            wanted << n;
+        }
+    }
+    QVector<QVector<int>> matches;
+    if (wanted.isEmpty()) {
+        return matches;
+    }
+    QStringList plain;
+    plain.reserve(words.size());
+    for (const QString &w : words) {
+        plain << normalized(w);
+    }
+    for (int i = 0; i + wanted.size() <= plain.size(); ++i) {
+        bool same = true;
+        for (int j = 0; j < wanted.size() && same; ++j) {
+            same = plain.at(i + j) == wanted.at(j);
+        }
+        if (same) {
+            QVector<int> match;
+            for (int j = 0; j < wanted.size(); ++j) {
+                match << i + j;
+            }
+            matches << match;
+            i += int(wanted.size()) - 1;
+        }
+    }
+    return matches;
 }
