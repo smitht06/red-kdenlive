@@ -44,6 +44,9 @@ public:
     /** @brief Shows @p text in the message line; @p action is added as its only action when given */
     void showMessage(const QString &text, int type, QAction *action = nullptr);
     void hideMessage();
+    /** @brief Enables the load button only while @p timeline's selection is one clip or one A/V pair */
+    void followSelection(const std::shared_ptr<TimelineItemModel> &timeline);
+    QPushButton *loadButton();
 
 public Q_SLOTS:
     /** @brief Rebuilds the transcript from the words still in the timeline */
@@ -65,6 +68,10 @@ private:
         int to;
     };
     std::unique_ptr<TextEditSession> m_session;
+    QPushButton *m_load;
+    std::weak_ptr<TimelineItemModel> m_selectionTimeline;
+    QMetaObject::Connection m_selectionConnection;
+    void updateLoadButton();
     QTextEdit *m_view;
     QSpinBox *m_margin;
     KMessageWidget *m_message;

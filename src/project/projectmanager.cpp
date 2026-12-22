@@ -8,6 +8,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
+#include "dialogs/textbasededit.h"
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
 #include "jobs/cliploadtask.h"
@@ -2443,6 +2444,9 @@ bool ProjectManager::closeTimeline(const QUuid &uuid, bool onDeletion, bool clea
     if (model == nullptr) {
         qDebug() << "=== ERROR CANNOT FIND TIMELINE TO CLOSE: " << uuid << "\n\nHHHHHHHHHHHH";
         return false;
+    }
+    if (pCore->textEditWidget()) {
+        pCore->textEditWidget()->timelineClosed(model.get());
     }
     pCore->projectItemModel()->setExtraTimelineSaved(uuid.toString());
     if (onDeletion) {

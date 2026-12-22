@@ -12,6 +12,7 @@
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
 #include "monitor/monitor.h"
+#include "monitor/monitormanager.h"
 #include "monitor/monitorproxy.h"
 #include "pythoninterfaces/speechtotextvosk.h"
 #include "pythoninterfaces/speechtotextwhisper.h"
@@ -1044,6 +1045,7 @@ void TextBasedEdit::buildWhisperModelsList(const QStringList whisperModels)
 
 TextBasedEdit::~TextBasedEdit()
 {
+    stopTimelineJob();
     if (m_speechJob && m_speechJob->state() == QProcess::Running) {
         m_speechJob->kill();
         m_speechJob->waitForFinished();
@@ -1830,7 +1832,7 @@ void TextBasedEdit::setupTimelineMode()
         openTimelineClip(current->model(), clipId);
     });
     connect(m_timelinePanel, &TimelineTextPanel::seekRequested, this, [](int frame) {
-        if (Monitor *monitor = pCore->getMonitor(Kdenlive::ProjectMonitor)) {
+        if (Monitor *monitor = pCore->monitorManager() ? pCore->getMonitor(Kdenlive::ProjectMonitor) : nullptr) {
             monitor->requestSeek(frame);
         }
     });
@@ -1860,16 +1862,53 @@ void TextBasedEdit::setTimelineMode(bool enabled)
     }
 }
 
+void TextBasedEdit::stopTimelineJob()
+{
+    m_timelineQueue.clear();
+    if (!m_timelineJob) {
+        return;
+    }
+    // Disconnect first: killing emits finished, whose handler would merge into whatever clip is shown by then
+    QProcess *job = m_timelineJob.release();
+    disconnect(job, nullptr, this, nullptr);
+    if (job->state() != QProcess::NotRunning) {
+        job->kill();
+        job->waitForFinished();
+    }
+    job->deleteLater();
+    m_timelineWav.remove();
+}
+
+void TextBasedEdit::closeTimelineSession()
+{
+    stopTimelineJob();
+    if (m_timelinePanel) {
+        m_timelinePanel->setSession(nullptr);
+        m_timelinePanel->followSelection(nullptr);
+    }
+}
+
+void TextBasedEdit::timelineClosed(TimelineItemModel *timeline)
+{
+    TextEditSession *session = m_timelinePanel ? m_timelinePanel->session() : nullptr;
+    if (timeline && session && session->timeline().get() == timeline) {
+        closeTimelineSession();
+    }
+}
+
+void TextBasedEdit::timelineActivated(const std::shared_ptr<TimelineItemModel> &timeline)
+{
+    if (m_timelinePanel) {
+        m_timelinePanel->followSelection(timeline);
+    }
+}
+
 void TextBasedEdit::openTimelineClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)
 {
-    if (m_timelineJob && m_timelineJob->state() != QProcess::NotRunning) {
-        m_timelineJob->kill();
-        m_timelineJob->waitForFinished();
-    }
-    m_timelineQueue.clear();
+    stopTimelineJob();
     setTimelineMode(true);
     // The project monitor does not exist yet when this widget is built, so follow its playhead from here
-    if (Monitor *monitor = pCore->getMonitor(Kdenlive::ProjectMonitor)) {
+    if (Monitor *monitor = pCore->monitorManager() ? pCore->getMonitor(Kdenlive::ProjectMonitor) : nullptr) {
         connect(monitor->getControllerProxy(), &MonitorProxy::positionChanged, m_timelinePanel, &TimelineTextPanel::setPlayhead, Qt::UniqueConnection);
     }
     auto session = std::make_unique<TextEditSession>(timeline, clipId);
@@ -1951,12 +1990,20 @@ void TextBasedEdit::transcribeNextRange()
     const QStringList args = Transcript::jobArguments(engine, m_timelineStt->speechScript(), session->binClip()->url(), range.first / fps,
                                                       (range.second + 1) / fps, model, modelDir, language, m_timelineWav.fileName());
     m_timelineOutput.clear();
+    if (m_timelineJob) {
+        // Called from the previous job's finished handler: that job is still on the stack
+        QProcess *previous = m_timelineJob.release();
+        disconnect(previous, nullptr, this, nullptr);
+        previous->deleteLater();
+    }
     m_timelineJob = std::make_unique<QProcess>(this);
     connect(m_timelineJob.get(), &QProcess::readyReadStandardOutput, this, [this]() { m_timelineOutput.append(m_timelineJob->readAllStandardOutput()); });
-    connect(m_timelineJob.get(), &QProcess::finished, this, [this, range, fps, engine](int code, QProcess::ExitStatus status) {
+    connect(m_timelineJob.get(), &QProcess::finished, this, [this, session, range, fps, engine](int code, QProcess::ExitStatus status) {
         m_timelineWav.remove();
         TextEditSession *current = m_timelinePanel->session();
-        if (!current) {
+        if (!current || current != session) {
+            // Another clip is shown now: these words are not its words
+            m_timelineQueue.clear();
             return;
         }
         if (status == QProcess::CrashExit || code != 0) {

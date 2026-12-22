@@ -8,6 +8,7 @@
 // test specific headers
 #include "bin/projectclip.h"
 #include "core.h"
+#include "dialogs/textbasededit.h"
 #include "dialogs/timelinetextpanel.h"
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
@@ -199,4 +200,40 @@ TEST_CASE("TE-8 VOSK use offers to install Whisper", "[textedit]")
     REQUIRE(actions.first()->text() == i18n("Install Whisper"));
     actions.first()->trigger();
     REQUIRE(install == 1);
+}
+
+TEST_CASE("TE-5 the load button is enabled only for one clip or one A/V pair", "[textedit]")
+{
+    PanelFixture f;
+    const int first = f.clipWithWords({QStringLiteral("first")}, {{10, 20}}, 0);
+    const int second = f.clipWithWords({QStringLiteral("second")}, {{10, 20}}, 600);
+    TimelineTextPanel panel;
+    panel.followSelection(f.timeline);
+    REQUIRE_FALSE(panel.loadButton()->isEnabled());
+    REQUIRE(f.timeline->requestSetSelection({first}));
+    REQUIRE(panel.loadButton()->isEnabled());
+    REQUIRE(f.timeline->requestSetSelection({first, second}));
+    REQUIRE_FALSE(panel.loadButton()->isEnabled());
+    REQUIRE(f.timeline->requestClearSelection());
+    REQUIRE_FALSE(panel.loadButton()->isEnabled());
+}
+
+TEST_CASE("The Speech Editor lets go of a timeline clip when its sequence or project closes", "[textedit]")
+{
+    PanelFixture f;
+    const int audio = f.clipWithWords({QStringLiteral("alpha")}, {{10, 20}}, 0);
+    TextBasedEdit edit;
+    auto *panel = edit.findChild<TimelineTextPanel *>();
+    REQUIRE(panel);
+    edit.openTimelineClip(f.timeline, audio);
+    REQUIRE(panel->session());
+    // Another sequence closing changes nothing
+    edit.timelineClosed(nullptr);
+    REQUIRE(panel->session());
+    edit.timelineClosed(f.timeline.get());
+    REQUIRE_FALSE(panel->session());
+    edit.openTimelineClip(f.timeline, audio);
+    REQUIRE(panel->session());
+    edit.closeTimelineSession();
+    REQUIRE_FALSE(panel->session());
 }

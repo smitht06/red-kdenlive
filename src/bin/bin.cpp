@@ -3235,6 +3235,7 @@ void Bin::cleanDocument()
     m_doc = nullptr;
     if (m_isMainBin) {
         pCore->textEditWidget()->openClip(nullptr);
+        pCore->textEditWidget()->closeTimelineSession();
     }
 }
 

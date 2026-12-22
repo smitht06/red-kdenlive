@@ -779,3 +779,36 @@ TEST_CASE("TE-50 deleting a bleeped word removes its bleep in the same undo step
     REQUIRE(visibleTexts(session) == QStringList({QStringLiteral("a"), QStringLiteral("darn"), QStringLiteral("c")}));
     REQUIRE(session.visibleWords().at(1).bleeped);
 }
+
+TEST_CASE("A copy of the clip made with Ctrl+drag is not one of its pieces", "[textedit]")
+{
+    TextFixture f;
+    f.setWords({{10, 20}, {30, 40}, {50, 60}});
+    auto av = f.insertAV(100);
+    TextEditSession session(f.timeline, av.first);
+    REQUIRE(TimelineFunctions::requestItemCopy(f.timeline, av.first, f.tidVideo, 700));
+    REQUIRE(session.audioPieces() == QVector<int>({av.second}));
+    // A cut still keeps both halves
+    REQUIRE(TimelineFunctions::requestClipCut(f.timeline, av.second, 125));
+    REQUIRE(session.audioPieces().size() == 2);
+}
+
+TEST_CASE("Muting a word split by a cut silences both of its parts", "[textedit]")
+{
+    TextFixture f;
+    f.setTexts({QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    // "b" plays at 30-40; the cut leaves 3 frames of it in the first piece
+    REQUIRE(TimelineFunctions::requestClipCut(f.timeline, av.second, 33));
+    QString message;
+    REQUIRE(session.muteWords({1}, message) == TextEditResult::Done);
+    for (int frame = 30; frame < 40; ++frame) {
+        const int piece = pieceAt(session, f.timeline, frame);
+        REQUIRE(piece > -1);
+        REQUIRE(KdenliveTests::getClipPtr(f.timeline, piece)->clipState() == PlaylistState::Disabled);
+    }
+    REQUIRE(KdenliveTests::getClipPtr(f.timeline, pieceAt(session, f.timeline, 29))->clipState() != PlaylistState::Disabled);
+    REQUIRE(KdenliveTests::getClipPtr(f.timeline, pieceAt(session, f.timeline, 40))->clipState() != PlaylistState::Disabled);
+    REQUIRE(f.timeline->checkConsistency());
+}

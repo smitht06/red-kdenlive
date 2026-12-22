@@ -1360,7 +1360,7 @@ void ClipModel::passTimelineProperties(const std::shared_ptr<ClipModel> &other)
     READ_LOCK();
     Mlt::Properties source(m_producer->get_properties());
     Mlt::Properties dest(other->service()->get_properties());
-    dest.pass_list(source, "kdenlive:hide_keyframes,kdenlive:activeeffect,kdenlive:texteditgroup");
+    dest.pass_list(source, "kdenlive:hide_keyframes,kdenlive:activeeffect");
 }
 
 bool ClipModel::canBeVideo() const

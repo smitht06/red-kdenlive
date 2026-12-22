@@ -213,6 +213,8 @@ bool TimelineFunctions::processClipCut(const std::shared_ptr<TimelineItemModel> 
         qDebug() << "// CLONING CLIP FAILED";
         return false;
     }
+    // Both halves of a cut stay part of the same edit by text (a copy does not)
+    timeline->m_allClips[newId]->service()->pass_list(*timeline->m_allClips[clipId]->service(), "kdenlive:texteditgroup");
 
     int updatedDuration = position - start;
     // Resize original clip

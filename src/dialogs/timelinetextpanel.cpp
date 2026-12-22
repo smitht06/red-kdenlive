@@ -43,10 +43,11 @@ TimelineTextPanel::TimelineTextPanel(QWidget *parent)
     connect(m_installWhisper, &QAction::triggered, this, &TimelineTextPanel::installWhisperRequested);
 
     auto *top = new QHBoxLayout;
-    auto *load = new QPushButton(i18n("Load Selected Timeline Clip"), this);
-    load->setToolTip(i18n("Edit the clip selected in the timeline by text"));
-    connect(load, &QPushButton::clicked, this, &TimelineTextPanel::loadSelectedRequested);
-    top->addWidget(load);
+    m_load = new QPushButton(i18n("Load Selected Timeline Clip"), this);
+    m_load->setToolTip(i18n("Edit the clip selected in the timeline by text"));
+    m_load->setEnabled(false);
+    connect(m_load, &QPushButton::clicked, this, &TimelineTextPanel::loadSelectedRequested);
+    top->addWidget(m_load);
     top->addStretch();
     auto *marginLabel = new QLabel(i18n("Cut margin:"), this);
     m_margin = new QSpinBox(this);
@@ -132,6 +133,27 @@ TimelineTextPanel::TimelineTextPanel(QWidget *parent)
 }
 
 TimelineTextPanel::~TimelineTextPanel() = default;
+
+void TimelineTextPanel::followSelection(const std::shared_ptr<TimelineItemModel> &timeline)
+{
+    disconnect(m_selectionConnection);
+    m_selectionTimeline = timeline;
+    if (timeline) {
+        m_selectionConnection = connect(timeline.get(), &TimelineModel::selectionChanged, this, &TimelineTextPanel::updateLoadButton);
+    }
+    updateLoadButton();
+}
+
+QPushButton *TimelineTextPanel::loadButton()
+{
+    return m_load;
+}
+
+void TimelineTextPanel::updateLoadButton()
+{
+    const auto timeline = m_selectionTimeline.lock();
+    m_load->setEnabled(timeline && TextEditSession::loadableClip(timeline, timeline->getCurrentSelection()) > -1);
+}
 
 void TimelineTextPanel::setSession(std::unique_ptr<TextEditSession> session)
 {

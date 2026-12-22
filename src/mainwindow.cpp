@@ -4187,6 +4187,7 @@ void MainWindow::connectTimeline()
     m_projectMonitor->resetScene();
     const QUuid uuid = getCurrentTimeline()->getUuid();
     pCore->projectManager()->setActiveTimeline(uuid);
+    pCore->textEditWidget()->timelineActivated(getCurrentTimeline()->model());
     connect(m_projectMonitor, &Monitor::multitrackView, getCurrentTimeline()->controller(), &TimelineController::slotMultitrackView, Qt::UniqueConnection);
     connect(m_projectMonitor, &Monitor::activateTrack, getCurrentTimeline()->controller(), &TimelineController::activateTrackAndSelect, Qt::UniqueConnection);
     connect(getCurrentTimeline()->controller(), &TimelineController::timelineClipSelected, this, [&](bool selected) {

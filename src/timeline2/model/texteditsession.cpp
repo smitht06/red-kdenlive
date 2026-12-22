@@ -177,7 +177,26 @@ QVector<VisibleWord> TextEditSession::visibleWords() const
         if (best < 0 || (to > from && inside * 2. < to - from)) {
             continue;
         }
+        // The word's timeline span inside one piece
+        const auto spanIn = [from, to](const Piece &piece) {
+            const double speed = piece.speed > 0. ? piece.speed : 1.;
+            const double a = std::max(from, double(piece.first));
+            const double b = std::max(std::min(to, double(piece.last + 1)), a);
+            double tStart;
+            double tEnd;
+            if (piece.reverse) {
+                tStart = piece.position + (piece.last + 1 - b) / speed;
+                tEnd = piece.position + (piece.last + 1 - a) / speed;
+            } else {
+                tStart = piece.position + (a - piece.first) / speed;
+                tEnd = piece.position + (b - piece.first) / speed;
+            }
+            const int start = std::clamp(int(std::lround(tStart)), piece.position, piece.position + piece.playtime - 1);
+            return qMakePair(start, std::clamp(int(std::lround(tEnd)), start + 1, piece.position + piece.playtime));
+        };
         const Piece &piece = pieces.at(best);
+        VisibleWord v;
+        v.word = i;
         const double speed = piece.speed > 0. ? piece.speed : 1.;
         double tStart;
         double tEnd;
@@ -188,10 +207,13 @@ QVector<VisibleWord> TextEditSession::visibleWords() const
             tStart = piece.position + (from - piece.first) / speed;
             tEnd = piece.position + (to - piece.first) / speed;
         }
-        VisibleWord v;
-        v.word = i;
         v.start = std::clamp(int(std::lround(tStart)), piece.position, piece.position + piece.playtime - 1);
         v.end = std::clamp(int(std::lround(tEnd)), v.start + 1, piece.position + piece.playtime);
+        for (const Piece &other : pieces) {
+            if (std::min(to, double(other.last + 1)) - std::max(from, double(other.first)) > 0. || other.id == piece.id) {
+                v.spans << spanIn(other);
+            }
+        }
         v.audioClipId = piece.id;
         v.muted = piece.disabled;
         v.bleeped = v.muted && bleeps.contains(bleepKey(i));
@@ -488,22 +510,26 @@ bool TextEditSession::muteInto(const QVector<VisibleWord> &targets, EditLog &log
         }
         return log.record([&](Fun &undo, Fun &redo) { return TimelineFunctions::requestClipCut(m_timeline, piece, frame, undo, redo); });
     };
+    // A word split by a cut plays from several pieces: silence every part of it
     for (const auto &t : targets) {
-        if (!cutAt(t.start) || !cutAt(t.end)) {
-            message = i18n("The clip could not be cut.");
-            return false;
-        }
-        const int piece = pieceAt(t.start);
-        if (piece < 0) {
-            message = i18n("The clip could not be cut.");
-            return false;
-        }
-        if (m_timeline->getClipPtr(piece)->clipState() == PlaylistState::Disabled) {
-            continue;
-        }
-        if (!log.record([&](Fun &undo, Fun &redo) { return TimelineFunctions::changeClipState(m_timeline, piece, PlaylistState::Disabled, undo, redo); })) {
-            message = i18n("The clip could not be muted.");
-            return false;
+        const QVector<QPair<int, int>> spans = t.spans.isEmpty() ? QVector<QPair<int, int>>{qMakePair(t.start, t.end)} : t.spans;
+        for (const auto &span : spans) {
+            if (!cutAt(span.first) || !cutAt(span.second)) {
+                message = i18n("The clip could not be cut.");
+                return false;
+            }
+            const int piece = pieceAt(span.first);
+            if (piece < 0) {
+                message = i18n("The clip could not be cut.");
+                return false;
+            }
+            if (m_timeline->getClipPtr(piece)->clipState() == PlaylistState::Disabled) {
+                continue;
+            }
+            if (!log.record([&](Fun &undo, Fun &redo) { return TimelineFunctions::changeClipState(m_timeline, piece, PlaylistState::Disabled, undo, redo); })) {
+                message = i18n("The clip could not be muted.");
+                return false;
+            }
         }
     }
     return true;

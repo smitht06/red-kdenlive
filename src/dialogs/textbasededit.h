@@ -150,6 +150,12 @@ public:
     void openClip(std::shared_ptr<ProjectClip>);
     /** @brief Shows timeline clip @p clipId of @p timeline in timeline mode */
     void openTimelineClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
+    /** @brief The active sequence changed: the load button follows its selection */
+    void timelineActivated(const std::shared_ptr<TimelineItemModel> &timeline);
+    /** @brief Lets go of the timeline clip if it belongs to @p timeline, which is closing */
+    void timelineClosed(TimelineItemModel *timeline);
+    /** @brief Stops the transcription and lets go of the timeline clip (the project is closing) */
+    void closeTimelineSession();
 
 public Q_SLOTS:
     void deleteItem();
@@ -217,6 +223,8 @@ private:
     /** @brief Transcribes the parts of the timeline clip that were never transcribed, one range at a time */
     void transcribeTimelineClip();
     void transcribeNextRange();
+    /** @brief Stops the running transcription without running its finished handler */
+    void stopTimelineJob();
     void applyFontSize();
     void enableEditActions(bool enable, bool enableStart = true);
     void buildWhisperModelsList(const QStringList whisperModels);

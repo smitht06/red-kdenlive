@@ -34,6 +34,8 @@ struct VisibleWord
     int end{0};
     /** @brief The audio piece the word plays from */
     int audioClipId{-1};
+    /** @brief The word's timeline span in every piece it plays from, end exclusive */
+    QVector<QPair<int, int>> spans;
     bool muted{false};
     bool bleeped{false};
 };
