@@ -37,7 +37,7 @@ option(USE_DBUS "Build components using DBus" ${USE_DBUS_DEFAULT})
 option(BUILD_DESIGNERPLUGIN "Build plugin for Qt Designer" OFF)
 if(APPLE)
     # For a development install outside a packaged bundle (e.g. KDE Craft). Leave OFF when packaging.
-    option(MACOS_LINK_PREFIX_FREI0R "Link kdenlive.app/Contents/PlugIns/frei0r-1 to the install prefix frei0r plugins" OFF)
+    option(MACOS_LINK_PREFIX_FREI0R "Link the install prefix frei0r plugins and Kdenlive scripts into kdenlive.app" OFF)
 endif()
 
 # Minimum versions of main dependencies.
@@ -233,6 +233,21 @@ add_subdirectory(src)
 add_subdirectory(renderer)
 add_subdirectory(thumbnailer)
 add_subdirectory(data)
+if(APPLE AND MACOS_LINK_PREFIX_FREI0R)
+    # Inside a bundle, Qt's AppDataLocation is <bundle>/Contents/Resources (plus ~/Library/Application Support),
+    # so an unpackaged install links the Python scripts installed above (speech to text, automask...) into the bundle.
+    # Other data folders are left alone: the first "effects" folder found is treated as the user's custom effects folder.
+    install(CODE "
+        set(_scripts \"${CMAKE_INSTALL_PREFIX}/${KDE_INSTALL_DATADIR}/kdenlive/scripts\")
+        set(_link \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${KDE_INSTALL_BINDIR}/kdenlive.app/Contents/Resources/scripts\")
+        if(EXISTS \"\${_scripts}\" AND NOT EXISTS \"\${_link}\" AND NOT IS_SYMLINK \"\${_link}\")
+            message(STATUS \"Linking: \${_link} -> \${_scripts}\")
+            get_filename_component(_dir \"\${_link}\" DIRECTORY)
+            file(MAKE_DIRECTORY \"\${_dir}\")
+            file(CREATE_LINK \"\${_scripts}\" \"\${_link}\" SYMBOLIC)
+        endif()
+    ")
+endif()
 
 # Install
 ki18n_install(po)
