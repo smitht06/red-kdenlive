@@ -16,6 +16,7 @@
 #include "trackmodel.hpp"
 
 #include <KLocalizedString>
+#include <QMap>
 #include <QSet>
 #include <QUuid>
 #include <algorithm>
@@ -346,8 +347,18 @@ TextEditResult TextEditSession::applyPlan(const CutPlan &plan, const QString &un
     }
     EditLog log;
     QStringList skipped;
+    // Remember which word each bleep sits under, before the words move
+    QMap<int, QString> bleepWords;
+    for (int bleep : bleepClips()) {
+        bleepWords.insert(bleep, QString::fromUtf8(m_timeline->getClipPtr(bleep)->service()->get(bleepProperty)));
+    }
     if (!SilenceRemover::applyEdits(m_timeline, units, spans, SilenceAction::RippleDelete, skipped, log)) {
         message = i18n("The clip could not be cut.");
+        return TextEditResult::Refused;
+    }
+    if (!bleepWords.isEmpty() && !followBleeps(bleepWords, log)) {
+        log.undo()();
+        message = i18n("The bleeps could not follow their words.");
         return TextEditResult::Refused;
     }
     if (!log.isEmpty()) {
@@ -646,4 +657,35 @@ QVector<int> TextEditSession::bleepClips() const
     }
     std::sort(clips.begin(), clips.end(), [this](int a, int b) { return m_timeline->getClipPosition(a) < m_timeline->getClipPosition(b); });
     return clips;
+}
+
+bool TextEditSession::followBleeps(const QMap<int, QString> &bleepWords, EditLog &log)
+{
+    QMap<QString, int> startOf;
+    for (const auto &v : visibleWords()) {
+        startOf.insert(bleepKey(v.word), v.start);
+    }
+    // Remove the bleeps of deleted words first, then move the others earliest first so they never collide
+    QVector<QPair<int, int>> moves;
+    for (auto it = bleepWords.cbegin(); it != bleepWords.cend(); ++it) {
+        const int bleep = it.key();
+        if (!startOf.contains(it.value())) {
+            if (!log.record([&](Fun &undo, Fun &redo) { return m_timeline->requestItemDeletion(bleep, undo, redo); })) {
+                return false;
+            }
+        } else if (startOf.value(it.value()) != m_timeline->getClipPosition(bleep)) {
+            moves << qMakePair(startOf.value(it.value()), bleep);
+        }
+    }
+    std::sort(moves.begin(), moves.end());
+    for (const auto &move : std::as_const(moves)) {
+        const int bleep = move.second;
+        const int track = m_timeline->getClipTrackId(bleep);
+        if (!log.record([&](Fun &undo, Fun &redo) {
+                return m_timeline->requestClipMove(bleep, track, move.first, false, true, true, true, undo, redo) == TimelineModel::MoveSuccess;
+            })) {
+            return false;
+        }
+    }
+    return true;
 }

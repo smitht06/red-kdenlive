@@ -732,3 +732,50 @@ TEST_CASE("TE-45 TE-47 bleeping a selected word uses the chosen sound", "[texted
     REQUIRE(QString::fromUtf8(mlt.readAll()).contains(sound));
     KdenliveSettings::setTextEditBleepSound(QString());
 }
+
+TEST_CASE("TE-49 a bleep follows its word when an earlier part is deleted", "[textedit]")
+{
+    TextFixture f;
+    KdenliveSettings::setTextEditBleepSound(QString());
+    f.setTexts({QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c"), QStringLiteral("d"), QStringLiteral("darn")});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    QString message;
+    REQUIRE(session.bleepWords({4}, message) == TextEditResult::Done);
+    const auto bleeps = session.bleepClips();
+    REQUIRE(bleeps.size() == 1);
+    const int bleep = bleeps.first();
+    const int bleepTrack = f.timeline->getClipTrackId(bleep);
+    // A music clip on the bleep track, after the bleep
+    int music = -1;
+    REQUIRE(f.timeline->requestClipInsertion(QStringLiteral("A%1/0/49").arg(f.binId), bleepTrack, 300, music, true, true, false));
+    const int musicPos = f.timeline->getClipPosition(music);
+    REQUIRE(session.deleteWords({1, 2}, 2, i18n("Delete words"), message) == TextEditResult::Done);
+    const auto words = session.visibleWords();
+    const VisibleWord &darn = words.last();
+    REQUIRE(darn.bleeped);
+    REQUIRE(f.timeline->getClipPosition(bleep) == darn.start);
+    REQUIRE(f.timeline->getClipPosition(music) == musicPos);
+    REQUIRE(f.timeline->checkConsistency());
+}
+
+TEST_CASE("TE-50 deleting a bleeped word removes its bleep in the same undo step", "[textedit]")
+{
+    TextFixture f;
+    KdenliveSettings::setTextEditBleepSound(QString());
+    f.setTexts({QStringLiteral("a"), QStringLiteral("darn"), QStringLiteral("c")});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    QString message;
+    REQUIRE(session.bleepWords({1}, message) == TextEditResult::Done);
+    REQUIRE(session.bleepClips().size() == 1);
+    const int undoCount = f.undoStack->count();
+    REQUIRE(session.deleteWords({1}, 2, i18n("Delete words"), message) == TextEditResult::Done);
+    REQUIRE(f.undoStack->count() == undoCount + 1);
+    REQUIRE(session.bleepClips().isEmpty());
+    REQUIRE(visibleTexts(session) == QStringList({QStringLiteral("a"), QStringLiteral("c")}));
+    f.undoStack->undo();
+    REQUIRE(session.bleepClips().size() == 1);
+    REQUIRE(visibleTexts(session) == QStringList({QStringLiteral("a"), QStringLiteral("darn"), QStringLiteral("c")}));
+    REQUIRE(session.visibleWords().at(1).bleeped);
+}

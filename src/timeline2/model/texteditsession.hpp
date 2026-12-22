@@ -10,6 +10,7 @@
 #include "silenceremover.hpp"
 #include "transcript.hpp"
 
+#include <QMap>
 #include <QPair>
 
 #include <QString>
@@ -118,6 +119,9 @@ protected:
     bool muteInto(const QVector<VisibleWord> &targets, EditLog &log, QString &message);
     /** @brief The key a bleep clip uses for transcript word @p word */
     QString bleepKey(int word) const;
+    /** @brief After a ripple, moves each bleep in @p bleepWords (clip id → its word's key) under its word, or deletes it when the
+     *  word is gone, recording the edits in @p log */
+    bool followBleeps(const QMap<int, QString> &bleepWords, EditLog &log);
     /** @brief Ripple-deletes the spans of @p plan as one undo entry */
     TextEditResult applyPlan(const CutPlan &plan, const QString &undoText, QString &message);
     std::shared_ptr<TimelineItemModel> m_timeline;
