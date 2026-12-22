@@ -141,3 +141,15 @@ TEST_CASE("Spans are returned in ascending order", "[silence]")
     REQUIRE(spans.size() == 2);
     REQUIRE(spans.at(0).start < spans.at(1).start);
 }
+
+TEST_CASE("Levels are complete only when they reach the clip's last source frame", "[silence]")
+{
+    // 2 channels, frames 0..9
+    const QVector<int16_t> levels(10 * AUDIOLEVELS_POINTS_PER_FRAME * 2, 100);
+    REQUIRE(SilenceDetector::levelsCover(levels, 2, 9));
+    REQUIRE(SilenceDetector::levelsCover(levels, 2, 5));
+    // A levels job still running has only stored the start of the file
+    REQUIRE_FALSE(SilenceDetector::levelsCover(levels, 2, 10));
+    REQUIRE_FALSE(SilenceDetector::levelsCover({}, 2, 0));
+    REQUIRE_FALSE(SilenceDetector::levelsCover(levels, 0, 0));
+}

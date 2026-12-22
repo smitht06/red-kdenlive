@@ -13,6 +13,8 @@
 #include "timeline2/model/silenceremover.hpp"
 #include "timeline2/model/timelinefunctions.hpp"
 
+#include <QElapsedTimer>
+
 namespace {
 struct Fixture
 {
@@ -394,4 +396,92 @@ TEST_CASE("SD-26 silence after a mix starts past the mix", "[silence]")
     REQUIRE(f.timeline->getClipPosition(av2.first) == av2Position);
     REQUIRE(f.timeline->getClipByPosition(f.tidVideo, av2Position + 49) == -1);
     REQUIRE(f.timeline->getClipByPosition(f.tidVideo, mixEnd - 1) > -1);
+}
+
+TEST_CASE("Many silences ripple quickly, report progress and keep A/V pieces paired", "[silence]")
+{
+    Fixture f;
+    // A 3000-frame A/V clip with a 5-frame silence every 10 frames: 300 spans
+    f.binId = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 3000);
+    auto av = f.insertAV(0);
+    QVector<FrameSpan> clipSpans;
+    for (int start = 5; start < 3000; start += 10) {
+        clipSpans.append({start, start + 5});
+    }
+    const auto units = SilenceRemover::collectUnits(f.timeline, {av.first});
+    QStringList skipped;
+    QVector<int> reported;
+    QElapsedTimer timer;
+    timer.start();
+    REQUIRE(SilenceRemover::apply(f.timeline, units, {clipSpans}, SilenceAction::RippleDelete, skipped, [&reported](int done, int total) {
+        reported.append(done * 100 / total);
+        return true;
+    }));
+    qWarning() << "300 spans rippled in" << timer.elapsed() << "ms";
+    REQUIRE(f.timeline->checkConsistency());
+    // 1500 frames removed: the pieces now tile [0, 1500) on both tracks, each audio piece paired with its video piece
+    const int audioTrack = f.timeline->getClipTrackId(av.second);
+    int position = 0;
+    int pieces = 0;
+    while (position < 1500) {
+        const int audio = f.timeline->getClipByStartPosition(audioTrack, position);
+        REQUIRE(audio > -1);
+        const int video = f.timeline->getClipSplitPartner(audio);
+        REQUIRE(video > -1);
+        REQUIRE(f.timeline->getClipPosition(video) == position);
+        position += f.timeline->getClipPlaytime(audio);
+        ++pieces;
+    }
+    REQUIRE(position == 1500);
+    REQUIRE(pieces == 300);
+    REQUIRE(f.timeline->getClipByPosition(audioTrack, 1500) == -1);
+    // Progress goes up to 100
+    REQUIRE_FALSE(reported.isEmpty());
+    REQUIRE(reported.last() == 100);
+    REQUIRE(std::is_sorted(reported.cbegin(), reported.cend()));
+    // One undo restores the whole clip
+    f.undoStack->undo();
+    REQUIRE(f.timeline->checkConsistency());
+    REQUIRE(f.timeline->getClipPlaytime(av.first) == 3000);
+    REQUIRE(f.timeline->getClipPlaytime(av.second) == 3000);
+}
+
+TEST_CASE("Cancelling from the progress callback leaves the timeline unchanged", "[silence]")
+{
+    Fixture f;
+    auto av = f.insertAV(100);
+    const int undoCount = f.undoStack->count();
+    QStringList skipped;
+    int calls = 0;
+    REQUIRE_FALSE(SilenceRemover::apply(f.timeline, SilenceRemover::collectUnits(f.timeline, {av.first}), {{{10, 20}, {40, 50}, {70, 80}}},
+                                        SilenceAction::RippleDelete, skipped, [&calls](int, int) { return ++calls < 2; }));
+    REQUIRE(f.timeline->checkConsistency());
+    REQUIRE(f.timeline->getClipPosition(av.first) == 100);
+    REQUIRE(f.timeline->getClipPlaytime(av.first) == 100);
+    REQUIRE(f.timeline->getClipPlaytime(av.second) == 100);
+    REQUIRE(f.undoStack->count() == undoCount);
+}
+
+TEST_CASE("A clip that ends in silence closes up with the clip after it", "[silence]")
+{
+    Fixture f;
+    auto first = f.insertAV(0);
+    auto second = f.insertAV(100);
+    const int audioTrack = f.timeline->getClipTrackId(first.second);
+    QStringList skipped;
+    // Leading, middle and trailing silences: 10 + 10 + 10 frames
+    REQUIRE(SilenceRemover::apply(f.timeline, SilenceRemover::collectUnits(f.timeline, {first.first}), {{{0, 10}, {40, 50}, {90, 100}}},
+                                  SilenceAction::RippleDelete, skipped));
+    REQUIRE(f.timeline->checkConsistency());
+    // Pieces [10,40) and [50,90) now tile [0,70)
+    const int a1 = f.timeline->getClipByStartPosition(audioTrack, 0);
+    REQUIRE(a1 > -1);
+    REQUIRE(f.timeline->getClipPlaytime(a1) == 30);
+    const int a2 = f.timeline->getClipByStartPosition(audioTrack, 30);
+    REQUIRE(a2 > -1);
+    REQUIRE(f.timeline->getClipPlaytime(a2) == 40);
+    REQUIRE(f.timeline->getClipPosition(f.timeline->getClipSplitPartner(a2)) == 30);
+    // The next clip follows straight after, video and audio
+    REQUIRE(f.timeline->getClipPosition(second.first) == 70);
+    REQUIRE(f.timeline->getClipPosition(second.second) == 70);
 }

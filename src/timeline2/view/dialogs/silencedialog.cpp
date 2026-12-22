@@ -10,6 +10,7 @@
 
 #include <KLocalizedString>
 
+#include <QCoreApplication>
 #include <QLocale>
 #include <QPushButton>
 
@@ -118,7 +119,71 @@ void SilenceDialog::accept()
     KdenliveSettings::setSilenceminlength(min_length->value());
     KdenliveSettings::setSilencepadding(padding->value());
     KdenliveSettings::setSilenceaction(silence_action->currentIndex());
+    if (m_working) {
+        return;
+    }
+    if (m_remover) {
+        m_cancelled = false;
+        setWorking(true);
+        const bool done = m_remover([this](int done, int total) { return reportRemoval(done, total); });
+        setWorking(false);
+        if (m_cancelled) {
+            QDialog::reject();
+            return;
+        }
+        m_removalFailed = !done;
+    }
     QDialog::accept();
+}
+
+void SilenceDialog::reject()
+{
+    if (m_working) {
+        // The remover sees this at its next progress report, then undoes what it did
+        m_cancelled = true;
+        buttonBox->button(QDialogButtonBox::Cancel)->setEnabled(false);
+        return;
+    }
+    QDialog::reject();
+}
+
+void SilenceDialog::setRemover(Remover remover)
+{
+    m_remover = std::move(remover);
+}
+
+bool SilenceDialog::removalFailed() const
+{
+    return m_removalFailed;
+}
+
+void SilenceDialog::setWorking(bool working)
+{
+    m_working = working;
+    for (QWidget *control : {static_cast<QWidget *>(threshold), static_cast<QWidget *>(min_length), static_cast<QWidget *>(padding),
+                             static_cast<QWidget *>(silence_action), static_cast<QWidget *>(clip_picker), static_cast<QWidget *>(reset_defaults)}) {
+        control->setEnabled(!working);
+    }
+    buttonBox->button(QDialogButtonBox::Ok)->setEnabled(!working);
+    buttonBox->button(QDialogButtonBox::Cancel)->setEnabled(true);
+    if (working) {
+        progress->setFormat(i18n("Removing silence… %p%"));
+        progress->setValue(0);
+        progress->setVisible(true);
+        m_sinceEvents.start();
+        QCoreApplication::processEvents();
+    }
+}
+
+bool SilenceDialog::reportRemoval(int done, int total)
+{
+    progress->setValue(total > 0 ? int(qint64(done) * 100 / total) : 0);
+    // Repaint and take the Cancel click a few times a second; the dialog is modal, so nothing else can edit the timeline meanwhile
+    if (m_sinceEvents.elapsed() >= 50) {
+        QCoreApplication::processEvents();
+        m_sinceEvents.restart();
+    }
+    return !m_cancelled;
 }
 
 void SilenceDialog::resetDefaults()
@@ -161,6 +226,9 @@ void SilenceDialog::showClip(int clipIndex)
 
 void SilenceDialog::updateProgress()
 {
+    if (m_working) {
+        return;
+    }
     const bool allReady = std::all_of(m_ready.cbegin(), m_ready.cend(), [](bool ready) { return ready; });
     buttonBox->button(QDialogButtonBox::Ok)->setEnabled(allReady && !m_clips.isEmpty());
     progress->setVisible(!allReady);

@@ -42,4 +42,6 @@ public:
      */
     static QVector<FrameSpan> detect(const QVector<int16_t> &levels, int channels, int sourceIn, int sourceOut, double speed, double fps,
                                      const SilenceParams &params);
+    /** @brief The levels reach source frame @p sourceOut. A levels job stores partial levels while it runs, so shorter levels are not final. */
+    static bool levelsCover(const QVector<int16_t> &levels, int channels, int sourceOut);
 };

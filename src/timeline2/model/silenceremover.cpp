@@ -103,8 +103,19 @@ QVector<int16_t> SilenceRemover::levelsForClip(const std::shared_ptr<TimelineIte
 }
 
 bool SilenceRemover::apply(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<SilenceUnit> &units, const QVector<QVector<FrameSpan>> &spans,
-                           SilenceAction action, QStringList &skippedNames)
+                           SilenceAction action, QStringList &skippedNames, const std::function<bool(int done, int total)> &progress)
 {
+    // Rippling counts each span twice: once to cut it out, once to close its gap
+    const int stepsPerSpan = action == SilenceAction::RippleDelete ? 2 : 1;
+    int total = 0;
+    for (int i = 0; i < units.size() && i < spans.size(); ++i) {
+        if (units.at(i).skip == SilenceUnit::None) {
+            total += stepsPerSpan * int(spans.at(i).size());
+        }
+    }
+    total = std::max(1, total);
+    int done = 0;
+    const auto advance = [&](int steps) { return !progress || progress(done = std::min(total, done + steps), total); };
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
     const double fps = pCore->getCurrentFps();
@@ -145,6 +156,11 @@ bool SilenceRemover::apply(const std::shared_ptr<TimelineItemModel> &timeline, c
                 highest = std::min(highest, mixes.second.secondClipInOut.first - 1);
             }
         }
+        const int unitStart = done;
+        const int audioTrack = timeline->getClipTrackId(unit.audioClipId);
+        const int clipEnd = position + timeline->getClipPlaytime(unit.audioClipId);
+        // Removed spans as [start, end) timeline frames, latest first
+        QVector<QPair<int, int>> removed;
         QVector<FrameSpan> unitSpans = spans.at(index);
         std::sort(unitSpans.begin(), unitSpans.end(), [](const FrameSpan &a, const FrameSpan &b) { return a.start > b.start; });
         for (const FrameSpan &span : std::as_const(unitSpans)) {
@@ -157,15 +173,29 @@ bool SilenceRemover::apply(const std::shared_ptr<TimelineItemModel> &timeline, c
                 ok = timeline->getGuideModel()->addRangeMarker(GenTime(start, fps), GenTime(end - start, fps), i18n("Silence"),
                                                                KdenliveSettings::default_marker_type(), undo, redo);
             } else {
-                ok = TimelineFunctions::extractZoneWithUndo(timeline, tracks, QPoint(start, end), action == SilenceAction::CutLeaveGaps, -1, {}, undo, redo,
-                                                            false);
+                // Only cut here: rippling each span on its own would move everything after it every time
+                ok = TimelineFunctions::extractZoneWithUndo(timeline, tracks, QPoint(start, end), true, -1, {}, undo, redo, false);
+                removed << qMakePair(start, end);
             }
             if (!ok) {
                 break;
             }
             changed = true;
+            if (!advance(1)) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok && action == SilenceAction::RippleDelete && !removed.isEmpty()) {
+            const int unitLimit = unitStart + stepsPerSpan * int(spans.at(index).size());
+            ok = closeGaps(timeline, audioTrack, tracks, position, clipEnd, removed, undo, redo, [&]() { return advance(done < unitLimit ? 1 : 0); });
         }
         if (!ok) {
+            break;
+        }
+        done = std::max(done, unitStart + stepsPerSpan * int(spans.at(index).size()));
+        if (!advance(0)) {
+            ok = false;
             break;
         }
     }
@@ -177,6 +207,54 @@ bool SilenceRemover::apply(const std::shared_ptr<TimelineItemModel> &timeline, c
         pCore->pushUndo(undo, redo, i18n("Remove silence"));
     }
     return true;
+}
+
+bool SilenceRemover::closeGaps(const std::shared_ptr<TimelineItemModel> &timeline, int audioTrack, const QVector<int> &tracks, int clipStart, int clipEnd,
+                               QVector<QPair<int, int>> removed, Fun &undo, Fun &redo, const std::function<bool()> &step)
+{
+    std::sort(removed.begin(), removed.end());
+    int removedTotal = 0;
+    for (const auto &span : std::as_const(removed)) {
+        removedTotal += span.second - span.first;
+    }
+    // The pieces left of the clip, earliest first
+    QVector<int> pieces;
+    for (int item : timeline->getItemsInRange(audioTrack, clipStart, clipEnd - 1, false)) {
+        if (timeline->isClip(item)) {
+            pieces << item;
+        }
+    }
+    std::sort(pieces.begin(), pieces.end(), [&](int a, int b) { return timeline->getClipPosition(a) < timeline->getClipPosition(b); });
+    // When the clip does not end in silence, its last piece moves with everything after it, so a mix with the next clip survives
+    const bool lastPieceTrails = !pieces.isEmpty() && timeline->getClipPosition(pieces.last()) >= removed.last().second;
+    const int spaceEnd = lastPieceTrails ? timeline->getClipPosition(pieces.last()) : clipEnd;
+    int removedBefore = 0;
+    int next = 0;
+    for (int i = 0; i < pieces.size() - (lastPieceTrails ? 1 : 0); ++i) {
+        const int piece = pieces.at(i);
+        const int start = timeline->getClipPosition(piece);
+        while (next < removed.size() && removed.at(next).first < start) {
+            removedBefore += removed.at(next).second - removed.at(next).first;
+            ++next;
+        }
+        if (removedBefore > 0) {
+            QVector<int> members{piece};
+            const int partner = timeline->getClipSplitPartner(piece);
+            if (partner > -1 && tracks.contains(timeline->getClipTrackId(partner))) {
+                members << partner;
+            }
+            for (int member : std::as_const(members)) {
+                if (timeline->requestClipMove(member, timeline->getClipTrackId(member), start - removedBefore, false, true, true, true, undo, redo) !=
+                    TimelineModel::MoveSuccess) {
+                    return false;
+                }
+            }
+        }
+        if (!step()) {
+            return false;
+        }
+    }
+    return TimelineFunctions::removeSpace(timeline, QPoint(spaceEnd - removedTotal, spaceEnd), undo, redo, tracks, false);
 }
 
 int SilenceRemover::channelsForClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)

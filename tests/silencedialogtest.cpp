@@ -303,3 +303,59 @@ TEST_CASE("SD-20 Apply waits for every clip's levels", "[silence]")
     REQUIRE(c.progress->isHidden());
     REQUIRE(dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->isEnabled());
 }
+
+TEST_CASE("Apply removes the silence inside the dialog and shows its progress", "[silence]")
+{
+    SettingsGuard guard;
+    SilenceDialog dialog({clipInfo(QStringLiteral("a"))}, kDialogFps, nullptr);
+    Controls c(dialog);
+    dialog.setLevels(0, levelsWithSilence(20, 60));
+    bool ran = false;
+    dialog.setRemover([&](const std::function<bool(int, int)> &progress) {
+        ran = true;
+        // While it works: progress shown, settings and Apply locked, Cancel still available
+        REQUIRE_FALSE(c.progress->isHidden());
+        REQUIRE(c.progress->format().startsWith(QStringLiteral("Removing silence")));
+        REQUIRE_FALSE(dialog.isApplyEnabled());
+        REQUIRE_FALSE(dialog.threshold->isEnabled());
+        REQUIRE(dialog.buttonBox->button(QDialogButtonBox::Cancel)->isEnabled());
+        REQUIRE(progress(1, 4));
+        REQUIRE(c.progress->value() == 25);
+        REQUIRE(progress(4, 4));
+        REQUIRE(c.progress->value() == 100);
+        return true;
+    });
+    dialog.accept();
+    REQUIRE(ran);
+    REQUIRE(dialog.result() == QDialog::Accepted);
+    REQUIRE_FALSE(dialog.removalFailed());
+}
+
+TEST_CASE("Cancel while removing stops the removal and closes the dialog", "[silence]")
+{
+    SettingsGuard guard;
+    SilenceDialog dialog({clipInfo(QStringLiteral("a"))}, kDialogFps, nullptr);
+    dialog.setLevels(0, levelsWithSilence(20, 60));
+    bool stopped = false;
+    dialog.setRemover([&](const std::function<bool(int, int)> &progress) {
+        REQUIRE(progress(1, 4));
+        dialog.reject();
+        stopped = !progress(2, 4);
+        return false;
+    });
+    dialog.accept();
+    REQUIRE(stopped);
+    REQUIRE(dialog.result() == QDialog::Rejected);
+    REQUIRE_FALSE(dialog.removalFailed());
+}
+
+TEST_CASE("A failed removal closes the dialog and reports the failure", "[silence]")
+{
+    SettingsGuard guard;
+    SilenceDialog dialog({clipInfo(QStringLiteral("a"))}, kDialogFps, nullptr);
+    dialog.setLevels(0, levelsWithSilence(20, 60));
+    dialog.setRemover([](const std::function<bool(int, int)> &) { return false; });
+    dialog.accept();
+    REQUIRE(dialog.result() == QDialog::Accepted);
+    REQUIRE(dialog.removalFailed());
+}

@@ -6,10 +6,12 @@
 #pragma once
 
 #include "silencedetector.hpp"
+#include "undohelper.hpp"
 
 #include <QPair>
 #include <QStringList>
 #include <QVector>
+#include <functional>
 #include <memory>
 #include <unordered_set>
 
@@ -42,15 +44,22 @@ public:
     static QPair<int, int> sourceRange(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
     /** @brief The cached peak levels of the clip's audio stream (source audio, before effects) */
     static QVector<int16_t> levelsForClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
-    /** @brief Applies @p action to the silent spans of every unit, as one undo entry "Remove silence".
-     *  @param spans spans[i] are the spans of units[i], in timeline frames from the clip's start
-     *  @param skippedNames receives the clip names of units that were not edited
-     *  Spans are clamped so they never reach into a same-track mix. Ripple and gaps only touch the units' own tracks,
-     *  whether or not those tracks are active. Returns false and changes nothing if an edit fails. */
     /** @brief Number of channels in the clip's audio stream, as the cached levels are interleaved */
     static int channelsForClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
     /** @brief Registers the "detect_silence" action in @p category of @p collection, with no default shortcut */
     static QAction *createAction(KActionCollection *collection, KActionCategory *category);
+    /** @brief Applies @p action to the silent spans of every unit, as one undo entry "Remove silence".
+     *  @param spans spans[i] are the spans of units[i], in timeline frames from the clip's start
+     *  @param skippedNames receives the clip names of units that were not edited
+     *  Spans are clamped so they never reach into a same-track mix. Ripple and gaps only touch the units' own tracks,
+     *  whether or not those tracks are active. Returns false and changes nothing if an edit fails.
+     *  @param progress called as the work advances with (done, total); returning false cancels and undoes everything done so far */
     static bool apply(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<SilenceUnit> &units, const QVector<QVector<FrameSpan>> &spans,
-                      SilenceAction action, QStringList &skippedNames);
+                      SilenceAction action, QStringList &skippedNames, const std::function<bool(int done, int total)> &progress = {});
+
+private:
+    /** @brief Closes the lifted @p removed spans of one clip: each remaining piece moves left once, with its partner on @p tracks,
+     *  then the rest of @p tracks closes up in one move. @p step is called per piece; returning false stops. */
+    static bool closeGaps(const std::shared_ptr<TimelineItemModel> &timeline, int audioTrack, const QVector<int> &tracks, int clipStart, int clipEnd,
+                          QVector<QPair<int, int>> removed, Fun &undo, Fun &redo, const std::function<bool()> &step);
 };

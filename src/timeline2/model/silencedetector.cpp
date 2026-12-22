@@ -77,3 +77,8 @@ QVector<FrameSpan> SilenceDetector::detect(const QVector<int16_t> &levels, int c
     std::sort(spans.begin(), spans.end(), [](const FrameSpan &a, const FrameSpan &b) { return a.start < b.start; });
     return spans;
 }
+
+bool SilenceDetector::levelsCover(const QVector<int16_t> &levels, int channels, int sourceOut)
+{
+    return channels > 0 && !levels.isEmpty() && qint64(levels.size()) >= (qint64(sourceOut) + 1) * AUDIOLEVELS_POINTS_PER_FRAME * channels;
+}

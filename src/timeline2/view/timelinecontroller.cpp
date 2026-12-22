@@ -23,7 +23,6 @@
 #include "effects/effectsrepository.hpp"
 #include "effects/effectstack/model/effectstackmodel.hpp"
 #include "glaxnimatelauncher.h"
-#include "jobs/audiolevels/audiolevelstask.h"
 #include "jobs/cachetask.h"
 #include "kdenlivesettings.h"
 #include "lib/audio/audioEnvelope.h"
@@ -3325,50 +3324,65 @@ void TimelineController::detectSilence()
     }
 
     SilenceDialog dialog(clips, pCore->getCurrentFps(), qApp->activeWindow());
-    auto feedLevels = [this, &dialog, &usable](const QVector<int> &indexes) {
-        bool ready = true;
-        for (int i : indexes) {
-            const QVector<int16_t> levels = SilenceRemover::levelsForClip(m_model, usable.at(i).audioClipId);
-            if (levels.isEmpty()) {
-                ready = false;
-            } else {
-                dialog.setLevels(i, levels);
-            }
-        }
-        return ready;
-    };
-    QTimer progressTimer;
-    QMap<QString, QVector<int>> pending;
-    for (auto it = unitsByBinId.cbegin(); it != unitsByBinId.cend(); ++it) {
-        if (feedLevels(it.value())) {
-            continue;
-        }
-        const auto binClip = pCore->projectItemModel()->getClipByBinID(it.key());
-        if (!binClip) {
-            continue;
-        }
-        pending.insert(it.key(), it.value());
-        connect(binClip.get(), &ProjectClip::audioThumbReady, &dialog, [feedLevels, indexes = it.value()]() { feedLevels(indexes); });
-        AudioLevelsTask::start(ObjectId(KdenliveObjectType::BinClip, it.key().toInt(), QUuid()), binClip.get(), false);
-    }
-    if (!pending.isEmpty()) {
-        connect(&progressTimer, &QTimer::timeout, &dialog, [&dialog, &pending]() {
-            for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
-                const int percent = pCore->taskManager.getJobProgressForClip(ObjectId(KdenliveObjectType::BinClip, it.key().toInt(), QUuid()));
+    // Feed each bin clip's levels to the dialog once its levels job is over and they cover every unit using it.
+    // A job stores partial levels while it runs, and a cancelled job still marks the levels as created, so neither is trusted.
+    QMap<QString, QVector<int>> pending = unitsByBinId;
+    QMap<QString, int> regenerations;
+    auto checkLevels = [this, &dialog, &usable, &clips, &pending, &regenerations]() {
+        for (auto it = pending.begin(); it != pending.end();) {
+            const ObjectId owner(KdenliveObjectType::BinClip, it.key().toInt(), QUuid());
+            if (pCore->taskManager.hasPendingJob(owner, AbstractTask::AUDIOTHUMBJOB)) {
+                const int percent = pCore->taskManager.getJobProgressForClip(owner);
                 for (int i : it.value()) {
                     dialog.setProgress(i, percent);
                 }
+                ++it;
+                continue;
+            }
+            const QVector<int16_t> levels = SilenceRemover::levelsForClip(m_model, usable.at(it.value().constFirst()).audioClipId);
+            const bool complete = std::all_of(it.value().cbegin(), it.value().cend(),
+                                              [&](int i) { return SilenceDetector::levelsCover(levels, clips.at(i).channels, clips.at(i).sourceOut); });
+            if (complete) {
+                for (int i : it.value()) {
+                    dialog.setLevels(i, levels);
+                }
+                it = pending.erase(it);
+                continue;
+            }
+            const auto binClip = pCore->projectItemModel()->getClipByBinID(it.key());
+            int &tries = regenerations[it.key()];
+            if (binClip && tries < 2) {
+                ++tries;
+                // Drops any stale or partial levels and starts a fresh levels job
+                binClip->discardAudioThumb(true);
+            } else if (tries == 2) {
+                ++tries;
+                pCore->displayMessage(i18n("Could not read the audio levels of %1", clips.at(it.value().constFirst()).name), ErrorMessage);
+            }
+            ++it;
+        }
+        return pending.isEmpty();
+    };
+    QTimer levelsTimer;
+    if (!checkLevels()) {
+        connect(&levelsTimer, &QTimer::timeout, &dialog, [&checkLevels, &levelsTimer]() {
+            if (checkLevels()) {
+                levelsTimer.stop();
             }
         });
-        progressTimer.start(250);
+        levelsTimer.start(250);
     }
 
+    QStringList skippedNames;
+    // The edit runs inside the dialog, which shows its progress and can cancel it
+    dialog.setRemover([this, &dialog, &usable, &skippedNames, &levelsTimer](const std::function<bool(int, int)> &progress) {
+        levelsTimer.stop();
+        return SilenceRemover::apply(m_model, usable, dialog.spans(), dialog.action(), skippedNames, progress);
+    });
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
-    progressTimer.stop();
-    QStringList skippedNames;
-    if (!SilenceRemover::apply(m_model, usable, dialog.spans(), dialog.action(), skippedNames)) {
+    if (dialog.removalFailed()) {
         pCore->displayMessage(i18n("Could not remove silence"), ErrorMessage);
         return;
     }

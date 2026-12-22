@@ -10,7 +10,10 @@
 #include "ui_silencedialog_ui.h"
 
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QVector>
+
+#include <functional>
 
 class SilenceWaveform;
 
@@ -26,7 +29,8 @@ struct SilenceClipInfo
 
 /** @class SilenceDialog
     @brief Settings and live preview for silence detection on the selected clips.
-    Apply stays disabled until every clip's audio levels are known.
+    Apply stays disabled until every clip's audio levels are known. With a remover set, Apply runs it inside the dialog,
+    showing its progress; Cancel then stops it.
  */
 class SilenceDialog : public QDialog, public Ui::SilenceDialog_UI
 {
@@ -44,9 +48,16 @@ public:
     QVector<QVector<FrameSpan>> spans() const;
     QString summaryText() const;
     bool isApplyEnabled() const;
+    /** @brief Edits the timeline on Apply. It gets a progress callback taking (done, total) that returns false once the user cancelled,
+     *  and returns false if it did not complete. */
+    using Remover = std::function<bool(const std::function<bool(int done, int total)> &progress)>;
+    void setRemover(Remover remover);
+    /** @brief The remover ran to its end without being cancelled, and failed */
+    bool removalFailed() const;
 
 public Q_SLOTS:
     void accept() override;
+    void reject() override;
 
 private:
     void resetDefaults();
@@ -54,6 +65,10 @@ private:
     void refresh();
     void showClip(int clipIndex);
     void updateProgress();
+    /** @brief Locks the settings and Apply, and shows the removal progress */
+    void setWorking(bool working);
+    /** @brief Shows removal progress and keeps the window responsive; false once cancelled */
+    bool reportRemoval(int done, int total);
     QVector<SilenceClipInfo> m_clips;
     QVector<QVector<int16_t>> m_levels;
     QVector<bool> m_ready;
@@ -61,4 +76,9 @@ private:
     QVector<QVector<FrameSpan>> m_spans;
     double m_fps;
     SilenceWaveform *m_waveform;
+    Remover m_remover;
+    bool m_working = false;
+    bool m_cancelled = false;
+    bool m_removalFailed = false;
+    QElapsedTimer m_sinceEvents;
 };
