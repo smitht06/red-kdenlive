@@ -51,6 +51,8 @@ class TextEditSession
 public:
     /** @brief The timeline clip property that tags the pieces of an edited clip */
     static const char *groupProperty;
+    /** @brief The timeline clip property of a bleep clip: "<group tag>:<word start in ms>" */
+    static const char *bleepProperty;
 
     TextEditSession(std::shared_ptr<TimelineItemModel> timeline, int clipId);
     /** @brief The clip itself when it is on an audio track, else its grouped audio partner, else -1 */
@@ -89,6 +91,13 @@ public:
     TextEditResult muteWords(const QVector<int> &visibleIndexes, QString &message);
     /** @brief Mutes every match of @p query */
     TextEditResult muteMatches(const QString &query, QString &message);
+    /** @brief Mutes visibleWords()[@p visibleIndexes] and puts a bleep clip under each on a free audio track (a new one when none is
+     *  free), as one undo entry "Bleep words" */
+    TextEditResult bleepWords(const QVector<int> &visibleIndexes, QString &message);
+    /** @brief The bleep clips of this clip that are in the timeline, in timeline order */
+    QVector<int> bleepClips() const;
+    /** @brief Bleeps every match of @p query */
+    TextEditResult bleepMatches(const QString &query, QString &message);
     /** @brief Indexes into visibleWords() of every match of @p query */
     QVector<int> matches(const QString &query) const;
 
@@ -107,6 +116,8 @@ protected:
     QVector<int> wordsInMix(const QVector<VisibleWord> &words, const QVector<int> &visibleIndexes) const;
     /** @brief Muted words: cuts @p targets out as pieces and disables them, recording every edit in @p log */
     bool muteInto(const QVector<VisibleWord> &targets, EditLog &log, QString &message);
+    /** @brief The key a bleep clip uses for transcript word @p word */
+    QString bleepKey(int word) const;
     /** @brief Ripple-deletes the spans of @p plan as one undo entry */
     TextEditResult applyPlan(const CutPlan &plan, const QString &undoText, QString &message);
     std::shared_ptr<TimelineItemModel> m_timeline;

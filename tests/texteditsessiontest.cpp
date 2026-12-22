@@ -10,10 +10,12 @@
 #include "core.h"
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
+#include "kdenlivesettings.h"
 #include "timeline2/model/texteditsession.hpp"
 #include "timeline2/model/timelinefunctions.hpp"
 
 #include <KLocalizedString>
+#include <QFile>
 
 namespace {
 struct TextFixture
@@ -599,4 +601,134 @@ TEST_CASE("TE-51 mute skips a word inside a mix", "[textedit]")
     REQUIRE(session.muteWords({0, 1}, message) == TextEditResult::SkippedMix);
     REQUIRE_FALSE(message.isEmpty());
     REQUIRE(mutedTexts(session) == QStringList({QStringLiteral("w0")}));
+}
+
+namespace {
+QVector<int> bleepClips(TextEditSession &s, const std::shared_ptr<TimelineItemModel> &)
+{
+    return s.bleepClips();
+}
+
+QStringList bleepedTexts(TextEditSession &s)
+{
+    QStringList result;
+    for (const auto &v : s.visibleWords()) {
+        if (v.bleeped) {
+            result << s.transcript().words.at(v.word).text;
+        }
+    }
+    return result;
+}
+} // namespace
+
+TEST_CASE("TE-42 TE-44 TE-46 bleeping all matches puts a bleep under each word, undone in one step", "[textedit]")
+{
+    TextFixture f;
+    KdenliveSettings::setTextEditBleepSound(QString());
+    QStringList texts;
+    for (int i = 0; i < 3; ++i) {
+        texts << QStringLiteral("word%1").arg(i) << QStringLiteral("darn");
+    }
+    f.setTexts(texts);
+    auto av = f.insertAV(0);
+    const int audioTrack = f.timeline->getClipTrackId(av.second);
+    const int music = f.insertMusic(audioTrack, 600);
+    const int tracksBefore = f.timeline->getTracksCount();
+    TextEditSession session(f.timeline, av.first);
+    const int undoCount = f.undoStack->count();
+    QString message;
+    const auto result = session.bleepMatches(QStringLiteral("darn"), message);
+    INFO(message.toStdString());
+    REQUIRE(result == TextEditResult::Done);
+    REQUIRE(f.undoStack->count() == undoCount + 1);
+    REQUIRE(bleepedTexts(session) == QStringList({QStringLiteral("darn"), QStringLiteral("darn"), QStringLiteral("darn")}));
+    const auto bleeps = bleepClips(session, f.timeline);
+    REQUIRE(bleeps.size() == 3);
+    int n = 0;
+    for (const auto &v : session.visibleWords()) {
+        if (!v.bleeped) {
+            continue;
+        }
+        const int bleep = bleeps.at(n++);
+        REQUIRE(f.timeline->getClipPosition(bleep) == v.start);
+        REQUIRE(f.timeline->getClipPlaytime(bleep) == v.end - v.start);
+        REQUIRE(f.timeline->getClipTrackId(bleep) != audioTrack);
+        REQUIRE(f.timeline->isAudioTrack(f.timeline->getClipTrackId(bleep)));
+        REQUIRE(f.timeline->getClipSplitPartner(bleep) == -1);
+    }
+    // TE-46 the bleep plays the built-in tone
+    const auto bin = f.binModel->getClipByBinID(f.timeline->getClipBinId(bleeps.first()));
+    REQUIRE(bin);
+    QFile mlt(bin->url());
+    REQUIRE(mlt.open(QIODevice::ReadOnly));
+    REQUIRE(QString::fromUtf8(mlt.readAll()).contains(QStringLiteral("tone")));
+    // No other clip moved and the clip kept its length
+    REQUIRE(f.timeline->getClipPosition(music) == 600);
+    REQUIRE(totalPlaytime(session, f.timeline) == 500);
+    REQUIRE(f.timeline->getTracksCount() == tracksBefore);
+    // TE-44 one undo removes the bleeps and the mute
+    f.undoStack->undo();
+    REQUIRE(bleepClips(session, f.timeline).isEmpty());
+    REQUIRE(bleepedTexts(session).isEmpty());
+    REQUIRE(disabledPieces(session, f.timeline) == 0);
+}
+
+TEST_CASE("TE-43 TE-44 a new audio track is added when none is free, and undo removes it", "[textedit]")
+{
+    TextFixture f;
+    KdenliveSettings::setTextEditBleepSound(QString());
+    f.setTexts({QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")});
+    auto av = f.insertAV(0);
+    const int audioTrack = f.timeline->getClipTrackId(av.second);
+    // The other audio track is busy during the words
+    f.insertMusic(audioTrack, 0);
+    const int tracksBefore = f.timeline->getTracksCount();
+    TextEditSession session(f.timeline, av.first);
+    QString message;
+    REQUIRE(session.bleepWords({1}, message) == TextEditResult::Done);
+    REQUIRE(f.timeline->getTracksCount() == tracksBefore + 1);
+    const auto bleeps = bleepClips(session, f.timeline);
+    REQUIRE(bleeps.size() == 1);
+    f.undoStack->undo();
+    REQUIRE(f.timeline->getTracksCount() == tracksBefore);
+    REQUIRE(bleepClips(session, f.timeline).isEmpty());
+}
+
+TEST_CASE("A locked free audio track is not used for bleeps", "[textedit]")
+{
+    TextFixture f;
+    KdenliveSettings::setTextEditBleepSound(QString());
+    f.setTexts({QStringLiteral("a"), QStringLiteral("b")});
+    auto av = f.insertAV(0);
+    const int audioTrack = f.timeline->getClipTrackId(av.second);
+    for (int tid : f.timeline->getTracksIds(true)) {
+        if (tid != audioTrack) {
+            f.timeline->setTrackLockedState(tid, true);
+        }
+    }
+    const int tracksBefore = f.timeline->getTracksCount();
+    TextEditSession session(f.timeline, av.first);
+    QString message;
+    REQUIRE(session.bleepWords({1}, message) == TextEditResult::Done);
+    REQUIRE(f.timeline->getTracksCount() == tracksBefore + 1);
+}
+
+TEST_CASE("TE-45 TE-47 bleeping a selected word uses the chosen sound", "[textedit]")
+{
+    TextFixture f;
+    const QString sound = sourcesPath + QStringLiteral("/small.mkv");
+    KdenliveSettings::setTextEditBleepSound(sound);
+    f.setTexts({QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    QString message;
+    REQUIRE(session.bleepWords({1}, message) == TextEditResult::Done);
+    REQUIRE(bleepedTexts(session) == QStringList({QStringLiteral("b")}));
+    const auto bleeps = bleepClips(session, f.timeline);
+    REQUIRE(bleeps.size() == 1);
+    const auto bin = f.binModel->getClipByBinID(f.timeline->getClipBinId(bleeps.first()));
+    QFile mlt(bin->url());
+    REQUIRE(mlt.open(QIODevice::ReadOnly));
+    REQUIRE(QString::fromUtf8(mlt.readAll()).contains(sound));
+    KdenliveSettings::setTextEditBleepSound(QString());
 }

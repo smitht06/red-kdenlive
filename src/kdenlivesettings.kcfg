@@ -1465,6 +1465,18 @@
       <default>0</default>
     </entry>
 
+    <entry name="textEditCutMargin" type="Int">
+      <label>Frames kept next to the remaining words when the Speech Editor cuts a timeline clip.</label>
+      <default>2</default>
+      <min>0</min>
+      <max>25</max>
+    </entry>
+
+    <entry name="textEditBleepSound" type="String">
+      <label>Sound file used to bleep words in the Speech Editor; empty for the built-in tone.</label>
+      <default></default>
+    </entry>
+
     <entry name="mltdeinterlacer" type="String">
       <label>Name of the chosen deinterlacer.</label>
       <default>onefield</default>

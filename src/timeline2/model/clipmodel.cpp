@@ -927,11 +927,15 @@ void ClipModel::refreshProducerFromBin(int trackId, PlaylistState::ClipState sta
     // Q_ASSERT(binClip->statusReady());
     std::shared_ptr<Mlt::Producer> binProducer = binClip->getTimelineProducer(trackId, m_id, state, stream, m_speed, secondPlaylist, remapInfo);
     int length = m_producer->get_int("length");
-    // Keep the Speech Editor's piece tag across producer changes
+    // Keep the Speech Editor's piece and bleep tags across producer changes
     const QByteArray textEditGroup(m_producer->get("kdenlive:texteditgroup"));
+    const QByteArray textEditBleep(m_producer->get("kdenlive:texteditbleep"));
     m_producer = std::move(binProducer);
     if (!textEditGroup.isEmpty()) {
         m_producer->set("kdenlive:texteditgroup", textEditGroup.constData());
+    }
+    if (!textEditBleep.isEmpty()) {
+        m_producer->set("kdenlive:texteditbleep", textEditBleep.constData());
     }
     if (m_endlessResize && m_producer->parent().get_length() < length) {
         // if endless resize is enabled, we have to carry the length over from

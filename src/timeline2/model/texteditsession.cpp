@@ -6,19 +6,23 @@
 #include "texteditsession.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
+#include "bleepsource.hpp"
 #include "core.h"
 #include "editlog.hpp"
+#include "kdenlivesettings.h"
 #include "silenceremover.hpp"
 #include "timelinefunctions.hpp"
 #include "timelineitemmodel.hpp"
 #include "trackmodel.hpp"
 
 #include <KLocalizedString>
+#include <QSet>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
 
 const char *TextEditSession::groupProperty = "kdenlive:texteditgroup";
+const char *TextEditSession::bleepProperty = "kdenlive:texteditbleep";
 
 QString TextEditSession::tagOf(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)
 {
@@ -138,6 +142,14 @@ QVector<VisibleWord> TextEditSession::visibleWords() const
     if (pieces.isEmpty()) {
         return result;
     }
+    QSet<QString> bleeps;
+    const QString bleepPrefix = m_tag + QLatin1Char(':');
+    for (const auto &entry : m_timeline->m_allClips) {
+        const QString value = QString::fromUtf8(entry.second->service()->get(bleepProperty));
+        if (value.startsWith(bleepPrefix) && m_timeline->getClipTrackId(entry.first) > -1) {
+            bleeps.insert(value);
+        }
+    }
     const double fps = pCore->getCurrentFps();
     for (int i = 0; i < m_transcript.words.size(); ++i) {
         const auto &w = m_transcript.words.at(i);
@@ -178,6 +190,7 @@ QVector<VisibleWord> TextEditSession::visibleWords() const
         v.end = std::clamp(int(std::lround(tEnd)), v.start + 1, piece.position + piece.playtime);
         v.audioClipId = piece.id;
         v.muted = piece.disabled;
+        v.bleeped = v.muted && bleeps.contains(bleepKey(i));
         result << v;
     }
     std::stable_sort(result.begin(), result.end(), [](const VisibleWord &a, const VisibleWord &b) { return a.start < b.start; });
@@ -516,4 +529,121 @@ TextEditResult TextEditSession::muteWords(const QVector<int> &visibleIndexes, QS
 TextEditResult TextEditSession::muteMatches(const QString &query, QString &message)
 {
     return muteWords(matches(query), message);
+}
+
+QString TextEditSession::bleepKey(int word) const
+{
+    return QStringLiteral("%1:%2").arg(m_tag).arg(qRound64(m_transcript.words.at(word).start * 1000.));
+}
+
+TextEditResult TextEditSession::bleepWords(const QVector<int> &visibleIndexes, QString &message)
+{
+    const auto words = visibleWords();
+    const QVector<int> skipped = wordsInMix(words, visibleIndexes);
+    QVector<VisibleWord> targets;
+    for (int index : visibleIndexes) {
+        if (index >= 0 && index < words.size() && !skipped.contains(index) && !words.at(index).bleeped) {
+            targets << words.at(index);
+        }
+    }
+    const QString mixMessage = i18n("Words inside a mix cannot be muted or bleeped.");
+    if (targets.isEmpty()) {
+        if (!skipped.isEmpty()) {
+            message = mixMessage;
+            return TextEditResult::SkippedMix;
+        }
+        return TextEditResult::Nothing;
+    }
+    const QString binId = BleepSource::binClipFor(KdenliveSettings::textEditBleepSound());
+    if (binId.isEmpty()) {
+        message = i18n("The bleep sound could not be loaded.");
+        return TextEditResult::Refused;
+    }
+    EditLog log;
+    QVector<VisibleWord> toMute;
+    for (const auto &t : targets) {
+        if (!t.muted) {
+            toMute << t;
+        }
+    }
+    if (!muteInto(toMute, log, message)) {
+        log.undo()();
+        return TextEditResult::Refused;
+    }
+    // The first unlocked audio track, other than the clip's own, that is free during every word
+    QSet<int> ownTracks;
+    for (int piece : audioPieces()) {
+        ownTracks.insert(m_timeline->getClipTrackId(piece));
+        const int partner = m_timeline->getClipSplitPartner(piece);
+        if (partner > -1) {
+            ownTracks.insert(m_timeline->getClipTrackId(partner));
+        }
+    }
+    int bleepTrack = -1;
+    for (int tid : m_timeline->getTracksIds(true)) {
+        if (ownTracks.contains(tid) || m_timeline->getTrackById_const(tid)->isLocked()) {
+            continue;
+        }
+        const bool free = std::all_of(targets.cbegin(), targets.cend(),
+                                      [&](const VisibleWord &t) { return m_timeline->getItemsInRange(tid, t.start, t.end - 1, false).empty(); });
+        if (free) {
+            bleepTrack = tid;
+            break;
+        }
+    }
+    bool ok = true;
+    if (bleepTrack < 0) {
+        ok = log.record([&](Fun &undo, Fun &redo) { return m_timeline->requestTrackInsertion(0, bleepTrack, QString(), true, undo, redo); });
+    }
+    auto timeline = m_timeline;
+    for (int i = 0; ok && i < targets.size(); ++i) {
+        const auto &t = targets.at(i);
+        int clipId = -1;
+        const QString source = QStringLiteral("A%1/0/%2").arg(binId).arg(t.end - t.start - 1);
+        ok = log.record(
+            [&](Fun &undo, Fun &redo) { return m_timeline->requestClipInsertion(source, bleepTrack, t.start, clipId, false, true, false, undo, redo); });
+        if (ok) {
+            const QByteArray key = bleepKey(t.word).toUtf8();
+            log.record([&](Fun &, Fun &redo) {
+                Fun setKey = [timeline, clipId, key]() {
+                    if (timeline->isClip(clipId)) {
+                        timeline->getClipPtr(clipId)->service()->set(bleepProperty, key.constData());
+                    }
+                    return true;
+                };
+                setKey();
+                redo = setKey;
+                return true;
+            });
+        }
+    }
+    if (!ok) {
+        log.undo()();
+        message = i18n("The bleep could not be added.");
+        return TextEditResult::Refused;
+    }
+    pCore->pushUndo(log.undo(), log.redo(), i18n("Bleep words"));
+    if (!skipped.isEmpty()) {
+        message = mixMessage;
+        return TextEditResult::SkippedMix;
+    }
+    return TextEditResult::Done;
+}
+
+TextEditResult TextEditSession::bleepMatches(const QString &query, QString &message)
+{
+    return bleepWords(matches(query), message);
+}
+
+QVector<int> TextEditSession::bleepClips() const
+{
+    QVector<int> clips;
+    const QString prefix = m_tag + QLatin1Char(':');
+    for (const auto &entry : m_timeline->m_allClips) {
+        if (m_timeline->getClipTrackId(entry.first) > -1 && QString::fromUtf8(entry.second->service()->get(bleepProperty)).startsWith(prefix)) {
+            clips << entry.first;
+        }
+    }
+    std::sort(clips.begin(), clips.end(), [this](int a, int b) { return m_timeline->getClipPosition(a) < m_timeline->getClipPosition(b); });
+    return clips;
 }

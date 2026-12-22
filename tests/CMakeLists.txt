@@ -11,6 +11,7 @@ set(KdenliveTest_SOURCES
     audiocorrelationtest.cpp
     audiolevelstasktest.cpp
     bintest.cpp
+    bleeptest.cpp
     cachetest.cpp
     colorscopestest.cpp
     compositiontest.cpp
