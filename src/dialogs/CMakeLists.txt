@@ -19,6 +19,7 @@ set(kdenlive_SRCS
   dialogs/subtitleedit.cpp
   dialogs/subtitlestyleedit.cpp
   dialogs/textbasededit.cpp
+  dialogs/timelinetextpanel.cpp
   dialogs/timeremap.cpp
   dialogs/titletemplatedialog.cpp
   dialogs/wizard.cpp

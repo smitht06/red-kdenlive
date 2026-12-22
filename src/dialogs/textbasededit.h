@@ -17,6 +17,7 @@
 class SpeechToText;
 class ProjectClip;
 class TimelineItemModel;
+class TimelineTextPanel;
 
 /**
  * @class VideoTextEdit: Video speech text editor
@@ -203,6 +204,19 @@ private:
     QActionGroup *m_modelsGroup{nullptr};
     QAction *m_translateAction;
     SpeechToText *m_stt;
+    /** @brief Timeline mode */
+    TimelineTextPanel *m_timelinePanel{nullptr};
+    QList<QWidget *> m_hiddenForTimeline;
+    std::unique_ptr<QProcess> m_timelineJob;
+    std::unique_ptr<SpeechToText> m_timelineStt;
+    QVector<QPair<int, int>> m_timelineQueue;
+    QByteArray m_timelineOutput;
+    QTemporaryFile m_timelineWav;
+    void setupTimelineMode();
+    void setTimelineMode(bool enabled);
+    /** @brief Transcribes the parts of the timeline clip that were never transcribed, one range at a time */
+    void transcribeTimelineClip();
+    void transcribeNextRange();
     void applyFontSize();
     void enableEditActions(bool enable, bool enableStart = true);
     void buildWhisperModelsList(const QStringList whisperModels);

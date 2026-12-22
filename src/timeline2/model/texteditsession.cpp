@@ -723,3 +723,57 @@ int TextEditSession::loadableClip(const std::shared_ptr<TimelineItemModel> &time
     }
     return audio;
 }
+
+std::shared_ptr<TimelineItemModel> TextEditSession::timeline() const
+{
+    return m_timeline;
+}
+
+QVector<QPair<int, int>> TextEditSession::sourceMissingRanges() const
+{
+    QVector<QPair<int, int>> used;
+    for (int piece : audioPieces()) {
+        used << SilenceRemover::sourceRange(m_timeline, piece);
+    }
+    std::sort(used.begin(), used.end());
+    QVector<QPair<int, int>> merged;
+    for (const auto &r : std::as_const(used)) {
+        if (!merged.isEmpty() && r.first <= merged.last().second + 1) {
+            merged.last().second = std::max(merged.last().second, r.second);
+        } else {
+            merged << r;
+        }
+    }
+    QVector<QPair<int, int>> missing;
+    for (const auto &r : std::as_const(merged)) {
+        missing << m_transcript.missingRanges(r.first, r.second);
+    }
+    return missing;
+}
+
+QVector<QPair<int, int>> TextEditSession::untranscribedSpans() const
+{
+    QVector<QPair<int, int>> spans;
+    for (int piece : audioPieces()) {
+        const auto range = SilenceRemover::sourceRange(m_timeline, piece);
+        const auto clip = m_timeline->getClipPtr(piece);
+        const double speed = std::abs(clip->getSpeed()) > 0. ? std::abs(clip->getSpeed()) : 1.;
+        const int position = m_timeline->getClipPosition(piece);
+        for (const auto &gap : m_transcript.missingRanges(range.first, range.second)) {
+            int from;
+            int to;
+            if (clip->getSpeed() < 0) {
+                from = position + int(std::lround((range.second - gap.second) / speed));
+                to = position + int(std::lround((range.second + 1 - gap.first) / speed));
+            } else {
+                from = position + int(std::lround((gap.first - range.first) / speed));
+                to = position + int(std::lround((gap.second + 1 - range.first) / speed));
+            }
+            if (to > from) {
+                spans << qMakePair(from, to);
+            }
+        }
+    }
+    std::sort(spans.begin(), spans.end());
+    return spans;
+}

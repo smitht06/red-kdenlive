@@ -207,3 +207,17 @@ TEST_CASE("TE-36 a phrase matches consecutive words only", "[textedit]")
     REQUIRE(matches.at(0) == QVector<int>({0, 1, 2}));
     REQUIRE(Transcript::findMatches(words, QStringLiteral("my god")).size() == 2);
 }
+
+TEST_CASE("VOSK's full output is split into sentences", "[textedit]")
+{
+    const QByteArray out("ANALYSING SOURCE FILE: x.\n{\n  \"result\" : "
+                         "[{\"start\":1.0,\"end\":1.4,\"word\":\"one\"},{\"start\":1.5,\"end\":1.9,\"word\":\"two\"}],\n  \"text\" : \"one "
+                         "two\"\n}{\n  \"result\" : [{\"start\":3.0,\"end\":3.4,\"word\":\"three\"}],\n  \"text\" : \"three\"\n}{\"text\" : \"\"}");
+    const auto words = Transcript::parseVoskOutput(out, 10.);
+    REQUIRE(words.size() == 3);
+    REQUIRE(words.at(0).sentenceStart);
+    REQUIRE_FALSE(words.at(1).sentenceStart);
+    REQUIRE(words.at(2).text == QStringLiteral("three"));
+    REQUIRE(words.at(2).sentenceStart);
+    REQUIRE(words.at(2).start == Approx(13.));
+}

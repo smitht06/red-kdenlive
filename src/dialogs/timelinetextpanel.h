@@ -1,0 +1,90 @@
+/*
+    SPDX-FileCopyrightText: 2026 Kdenlive contributors
+    SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+*/
+
+#pragma once
+
+#include "timeline2/model/texteditsession.hpp"
+
+#include <QTimer>
+#include <QWidget>
+#include <memory>
+
+class KMessageWidget;
+class QAction;
+class QLineEdit;
+class QPushButton;
+class QSpinBox;
+class QTextEdit;
+
+/** @brief The Speech Editor's timeline mode: the live transcript of one timeline clip, where deleting, muting or bleeping
+ *  words edits the clip */
+class TimelineTextPanel : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit TimelineTextPanel(QWidget *parent = nullptr);
+    ~TimelineTextPanel() override;
+    /** @brief Shows @p session's clip, replacing the one shown */
+    void setSession(std::unique_ptr<TextEditSession> session);
+    TextEditSession *session();
+    QTextEdit *view();
+    QSpinBox *marginBox();
+    KMessageWidget *message();
+    /** @brief Document position of the first character of visibleWords()[@p visibleIndex], -1 if none */
+    int wordPosition(int visibleIndex) const;
+    /** @brief Index of the highlighted word, -1 if none */
+    int highlightedWord() const;
+    /** @brief Highlights the word playing at timeline @p frame */
+    void setPlayhead(int frame);
+    /** @brief Says that VOSK was used when Whisper is missing, with an "Install Whisper" action */
+    void showEngineNotice(SpeechEngine engine);
+    /** @brief Shows @p text in the message line; @p action is added as its only action when given */
+    void showMessage(const QString &text, int type, QAction *action = nullptr);
+    void hideMessage();
+
+public Q_SLOTS:
+    /** @brief Rebuilds the transcript from the words still in the timeline */
+    void refresh();
+
+Q_SIGNALS:
+    void seekRequested(int frame);
+    void installWhisperRequested();
+    void transcribeRequested();
+    void loadSelectedRequested();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    struct WordRange
+    {
+        int from;
+        int to;
+    };
+    std::unique_ptr<TextEditSession> m_session;
+    QTextEdit *m_view;
+    QSpinBox *m_margin;
+    KMessageWidget *m_message;
+    QLineEdit *m_search;
+    QAction *m_installWhisper;
+    QTimer m_refreshTimer;
+    QVector<WordRange> m_ranges;
+    QVector<WordRange> m_untranscribed;
+    QVector<QMetaObject::Connection> m_modelConnections;
+    int m_highlighted{-1};
+    QPoint m_pressPos;
+    /** @brief Indexes of the words touched by the text selection */
+    QVector<int> selectedWords() const;
+    /** @brief Index of the word at document position @p pos, -1 if none */
+    int wordAt(int pos) const;
+    void report(TextEditResult result, const QString &message);
+    void deleteSelection();
+    void muteSelection();
+    void bleepSelection();
+    void showContextMenu(const QPoint &pos);
+    void chooseBleepSound();
+    void updateHighlight();
+};

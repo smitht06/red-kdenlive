@@ -12,10 +12,15 @@
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
 #include "monitor/monitor.h"
+#include "monitor/monitorproxy.h"
 #include "pythoninterfaces/speechtotextvosk.h"
 #include "pythoninterfaces/speechtotextwhisper.h"
+#include "timeline2/model/texteditsession.hpp"
+#include "timeline2/model/timelineitemmodel.hpp"
+#include "timeline2/model/transcript.hpp"
 #include "timeline2/view/timelinecontroller.h"
 #include "timeline2/view/timelinewidget.h"
+#include "timelinetextpanel.h"
 #include <profiles/profilemodel.hpp>
 
 #include <KColorScheme>
@@ -24,8 +29,10 @@
 #include <KUrlRequesterDialog>
 
 #include <QAbstractTextDocumentLayout>
+#include <QDir>
 #include <QEvent>
 #include <QFontDatabase>
+#include <QGridLayout>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonParseError>
@@ -827,6 +834,7 @@ TextBasedEdit::TextBasedEdit(QWidget *parent)
     addAction(find);
     addAction(next);
     addAction(previous);
+    setupTimelineMode();
 }
 
 void TextBasedEdit::find()
@@ -1706,6 +1714,9 @@ void TextBasedEdit::showMessage(const QString &text, KMessageWidget::MessageType
 
 void TextBasedEdit::openClip(std::shared_ptr<ProjectClip> clip)
 {
+    if (clip) {
+        setTimelineMode(false);
+    }
     if (m_speechJob && m_speechJob->state() == QProcess::Running) {
         // TODO: ask for job cancellation
         return;
@@ -1795,9 +1806,183 @@ void TextBasedEdit::enableEditActions(bool enable, bool enableStart)
     button_start->setEnabled(enableStart);
 }
 
+void TextBasedEdit::setupTimelineMode()
+{
+    m_timelinePanel = new TimelineTextPanel(this);
+    if (auto *grid = qobject_cast<QGridLayout *>(layout())) {
+        grid->addWidget(m_timelinePanel, grid->rowCount(), 0, 1, std::max(1, grid->columnCount()));
+    } else if (layout()) {
+        layout()->addWidget(m_timelinePanel);
+    }
+    m_timelinePanel->hide();
+    connect(m_timelinePanel, &TimelineTextPanel::installWhisperRequested, m_speechConfig, &QAction::trigger);
+    connect(m_timelinePanel, &TimelineTextPanel::transcribeRequested, this, &TextBasedEdit::transcribeTimelineClip);
+    connect(m_timelinePanel, &TimelineTextPanel::loadSelectedRequested, this, [this]() {
+        TimelineWidget *current = pCore->window() ? pCore->window()->getCurrentTimeline() : nullptr;
+        if (!current || !current->model()) {
+            return;
+        }
+        const int clipId = TextEditSession::loadableClip(current->model(), current->model()->getCurrentSelection());
+        if (clipId < 0) {
+            m_timelinePanel->showMessage(i18n("Select one clip with audio in the timeline."), KMessageWidget::Information);
+            return;
+        }
+        openTimelineClip(current->model(), clipId);
+    });
+    connect(m_timelinePanel, &TimelineTextPanel::seekRequested, this, [](int frame) {
+        if (Monitor *monitor = pCore->getMonitor(Kdenlive::ProjectMonitor)) {
+            monitor->requestSeek(frame);
+        }
+    });
+    if (Monitor *monitor = pCore->getMonitor(Kdenlive::ProjectMonitor)) {
+        connect(monitor->getControllerProxy(), &MonitorProxy::positionChanged, m_timelinePanel, &TimelineTextPanel::setPlayhead);
+    }
+}
+
+void TextBasedEdit::setTimelineMode(bool enabled)
+{
+    if (!m_timelinePanel || enabled == m_timelinePanel->isVisibleTo(this)) {
+        return;
+    }
+    if (enabled) {
+        m_hiddenForTimeline.clear();
+        for (QObject *child : children()) {
+            auto *w = qobject_cast<QWidget *>(child);
+            if (w && w != m_timelinePanel && !w->isWindow() && w->isVisibleTo(this)) {
+                m_hiddenForTimeline << w;
+                w->hide();
+            }
+        }
+        m_timelinePanel->show();
+    } else {
+        m_timelinePanel->hide();
+        for (QWidget *w : std::as_const(m_hiddenForTimeline)) {
+            w->show();
+        }
+        m_hiddenForTimeline.clear();
+    }
+}
+
 void TextBasedEdit::openTimelineClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)
 {
-    // Timeline mode is added by the next step of the change
-    Q_UNUSED(timeline)
-    Q_UNUSED(clipId)
+    if (m_timelineJob && m_timelineJob->state() != QProcess::NotRunning) {
+        m_timelineJob->kill();
+        m_timelineJob->waitForFinished();
+    }
+    m_timelineQueue.clear();
+    setTimelineMode(true);
+    auto session = std::make_unique<TextEditSession>(timeline, clipId);
+    if (session->groupTag().isEmpty()) {
+        m_timelinePanel->setSession(nullptr);
+        m_timelinePanel->showMessage(i18n("Select one clip with audio in the timeline."), KMessageWidget::Information);
+        return;
+    }
+    m_timelinePanel->setSession(std::move(session));
+    transcribeTimelineClip();
+}
+
+void TextBasedEdit::transcribeTimelineClip()
+{
+    TextEditSession *session = m_timelinePanel->session();
+    if (!session || (m_timelineJob && m_timelineJob->state() != QProcess::NotRunning)) {
+        return;
+    }
+    m_timelineQueue = session->sourceMissingRanges();
+    if (m_timelineQueue.isEmpty()) {
+        return;
+    }
+    auto clip = session->binClip();
+    if (!clip || clip->clipType() == ClipType::Playlist || clip->clipType() == ClipType::Timeline) {
+        m_timelinePanel->showMessage(i18n("Only clips made from a media file can be edited by text."), KMessageWidget::Information);
+        m_timelineQueue.clear();
+        return;
+    }
+    const auto ready = [](SpeechToText *stt, const QString &dependency) {
+        return (KdenliveSettings::speech_system_python() || (stt->checkSetup() && stt->missingDependencies({dependency}).isEmpty())) &&
+               !stt->getInstalledModels().isEmpty();
+    };
+    auto whisper = std::make_unique<SpeechToTextWhisper>();
+    auto vosk = std::make_unique<SpeechToTextVosk>();
+    const SpeechEngine engine = Transcript::chooseEngine(ready(whisper.get(), QStringLiteral("openai-whisper")), ready(vosk.get(), QStringLiteral("vosk")));
+    if (engine == SpeechEngine::None) {
+        m_timelinePanel->showMessage(i18n("Please configure speech to text."), KMessageWidget::Warning, m_speechConfig);
+        m_timelineQueue.clear();
+        return;
+    }
+    if (engine == SpeechEngine::Whisper) {
+        m_timelineStt = std::move(whisper);
+    } else {
+        m_timelineStt = std::move(vosk);
+    }
+    session->transcript().engine = engine;
+    transcribeNextRange();
+    if (Transcript::offerWhisperInstall(engine)) {
+        m_timelinePanel->showEngineNotice(engine);
+    }
+}
+
+void TextBasedEdit::transcribeNextRange()
+{
+    TextEditSession *session = m_timelinePanel->session();
+    if (!session || m_timelineQueue.isEmpty() || !m_timelineStt) {
+        return;
+    }
+    const auto range = m_timelineQueue.first();
+    const double fps = pCore->getCurrentFps();
+    const SpeechEngine engine = session->transcript().engine;
+    const QStringList models = m_timelineStt->getInstalledModels();
+    QString model;
+    QString language;
+    QString modelDir;
+    if (engine == SpeechEngine::Whisper) {
+        model = models.contains(KdenliveSettings::whisperModel()) ? KdenliveSettings::whisperModel() : models.value(0);
+        language = model.endsWith(QLatin1String(".en")) ? QString() : KdenliveSettings::whisperLanguage();
+        m_timelineWav.setFileTemplate(QDir::temp().absoluteFilePath(QStringLiteral("kdenlive-XXXXXX.wav")));
+        if (!m_timelineWav.open()) {
+            m_timelinePanel->showMessage(i18n("Cannot create temporary file."), KMessageWidget::Warning);
+            return;
+        }
+        m_timelineWav.close();
+    } else {
+        model = models.contains(KdenliveSettings::vosk_text_model()) ? KdenliveSettings::vosk_text_model() : models.value(0);
+        modelDir = m_timelineStt->modelFolder();
+    }
+    const QStringList args = Transcript::jobArguments(engine, m_timelineStt->speechScript(), session->binClip()->url(), range.first / fps,
+                                                      (range.second + 1) / fps, model, modelDir, language, m_timelineWav.fileName());
+    m_timelineOutput.clear();
+    m_timelineJob = std::make_unique<QProcess>(this);
+    connect(m_timelineJob.get(), &QProcess::readyReadStandardOutput, this, [this]() { m_timelineOutput.append(m_timelineJob->readAllStandardOutput()); });
+    connect(m_timelineJob.get(), &QProcess::finished, this, [this, range, fps, engine](int code, QProcess::ExitStatus status) {
+        m_timelineWav.remove();
+        TextEditSession *current = m_timelinePanel->session();
+        if (!current) {
+            return;
+        }
+        if (status == QProcess::CrashExit || code != 0) {
+            m_timelinePanel->showMessage(i18n("Speech recognition failed."), KMessageWidget::Warning, m_logAction);
+            m_errorString = QString::fromUtf8(m_timelineJob->readAllStandardError());
+            m_timelineQueue.clear();
+            return;
+        }
+        m_timelineOutput.append(m_timelineJob->readAllStandardOutput());
+        const double offset = range.first / fps;
+        const auto words = engine == SpeechEngine::Whisper ? Transcript::parseWhisper(QString::fromUtf8(m_timelineOutput), offset)
+                                                           : Transcript::parseVoskOutput(m_timelineOutput, offset);
+        current->transcript().engine = engine;
+        current->transcript().merge(words, range, fps);
+        current->transcript().save(current->binClip());
+        m_timelineQueue.removeFirst();
+        m_timelinePanel->refresh();
+        if (m_timelineQueue.isEmpty()) {
+            if (!Transcript::offerWhisperInstall(engine)) {
+                m_timelinePanel->hideMessage();
+            }
+        } else {
+            transcribeNextRange();
+        }
+    });
+    if (!Transcript::offerWhisperInstall(engine)) {
+        m_timelinePanel->showMessage(i18n("Transcribing the clip…"), KMessageWidget::Information);
+    }
+    m_timelineJob->start(m_timelineStt->venvPythonExecs().python, args);
 }

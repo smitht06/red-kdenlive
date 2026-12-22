@@ -50,6 +50,7 @@ set(KdenliveTest_SOURCES
     texteditsessiontest.cpp
     timelinepreviewtest.cpp
     timelinepreviewtestb.cpp
+    timelinetextpaneltest.cpp
     timewarptest.cpp
     transcripttest.cpp
     titlertest.cpp

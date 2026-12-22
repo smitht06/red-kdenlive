@@ -284,3 +284,38 @@ QVector<QVector<int>> Transcript::findMatches(const QStringList &words, const QS
     }
     return matches;
 }
+
+QVector<TranscriptWord> Transcript::parseVoskOutput(const QByteArray &output, double offsetSec)
+{
+    QVector<TranscriptWord> words;
+    int depth = 0;
+    int start = -1;
+    bool inString = false;
+    bool escaped = false;
+    for (int i = 0; i < output.size(); ++i) {
+        const char ch = output.at(i);
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                inString = false;
+            }
+            continue;
+        }
+        if (ch == '"' && depth > 0) {
+            inString = true;
+        } else if (ch == '{') {
+            if (depth++ == 0) {
+                start = i;
+            }
+        } else if (ch == '}' && depth > 0) {
+            if (--depth == 0 && start >= 0) {
+                words << parseVosk(output.mid(start, i - start + 1), offsetSec);
+                start = -1;
+            }
+        }
+    }
+    return words;
+}

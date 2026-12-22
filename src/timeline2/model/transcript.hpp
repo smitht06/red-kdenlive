@@ -57,6 +57,8 @@ public:
     static bool offerWhisperInstall(SpeechEngine chosen);
     /** @brief Words of one VOSK JSON result; the first word starts a sentence. Times are shifted by @p offsetSec */
     static QVector<TranscriptWord> parseVosk(const QByteArray &json, double offsetSec);
+    /** @brief Words of a VOSK run's whole output: one sentence per JSON result object; other printed lines are ignored */
+    static QVector<TranscriptWord> parseVoskOutput(const QByteArray &output, double offsetSec);
     /** @brief Words of Whisper's "[start>end]text" lines; a line without text starts a sentence. Times are shifted by @p offsetSec */
     static QVector<TranscriptWord> parseWhisper(const QString &lines, double offsetSec);
     /** @brief The speech script arguments that transcribe source seconds [@p inSec, @p outSec] of @p source */

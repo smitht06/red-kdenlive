@@ -71,6 +71,11 @@ public:
     /** @brief The tagged audio pieces, in timeline order */
     QVector<int> audioPieces() const;
     Transcript &transcript();
+    std::shared_ptr<TimelineItemModel> timeline() const;
+    /** @brief Source frame ranges used by the pieces that were never transcribed */
+    QVector<QPair<int, int>> sourceMissingRanges() const;
+    /** @brief The parts of the pieces that were never transcribed, as [start, end) timeline frames */
+    QVector<QPair<int, int>> untranscribedSpans() const;
     /** @brief The bin clip whose source was transcribed */
     std::shared_ptr<ProjectClip> binClip() const;
     /** @brief The transcript words still in the timeline, in timeline order. A partly cut word counts while at least half of it remains */
