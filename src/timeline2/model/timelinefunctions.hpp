@@ -137,8 +137,9 @@ struct TimelineFunctions
     static void cancelSpacerOperation(const std::shared_ptr<TimelineItemModel> &timeline);
     static bool extractZone(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<int> &tracks, QPoint zone, bool liftOnly, int clipToUnGroup = -1,
                             std::unordered_set<int> clipsToRegroup = {});
+    /** @param useTargets if false, space is removed on @p tracks even when they are not active */
     static bool extractZoneWithUndo(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<int> &tracks, QPoint zone, bool liftOnly,
-                                    int clipToUnGroup, std::unordered_set<int> clipsToRegroup, Fun &undo, Fun &redo);
+                                    int clipToUnGroup, std::unordered_set<int> clipsToRegroup, Fun &undo, Fun &redo, bool useTargets = true);
     static bool liftZone(const std::shared_ptr<TimelineItemModel> &timeline, int trackId, QPoint zone, Fun &undo, Fun &redo);
     static bool removeSpace(const std::shared_ptr<TimelineItemModel> &timeline, QPoint zone, Fun &undo, Fun &redo,
                             const QVector<int> &allowedTracks = QVector<int>(), bool useTargets = true);

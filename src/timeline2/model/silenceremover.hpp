@@ -1,0 +1,56 @@
+/*
+    SPDX-FileCopyrightText: 2026 Kdenlive contributors
+    SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+*/
+
+#pragma once
+
+#include "silencedetector.hpp"
+
+#include <QPair>
+#include <QStringList>
+#include <QVector>
+#include <memory>
+#include <unordered_set>
+
+class KActionCategory;
+class KActionCollection;
+class QAction;
+class TimelineItemModel;
+
+enum class SilenceAction { RippleDelete = 0, CutLeaveGaps = 1, AddMarkers = 2 };
+
+/** @brief A clip with audio and its grouped audio/video partner, edited together */
+struct SilenceUnit
+{
+    enum Skip { None, LockedPartner, TimeRemap, OffsetPartner };
+    /** @brief The clip whose audio levels are analysed */
+    int audioClipId{-1};
+    /** @brief The audio clip and its split partner, if any */
+    QVector<int> memberIds;
+    Skip skip{None};
+};
+
+/** @brief Turns a timeline selection into silence detection units and applies the chosen action */
+class SilenceRemover
+{
+public:
+    /** @brief One unit per selected clip that has audio; a grouped A/V pair counts once.
+     *  Units that cannot be edited keep their skip reason instead of being dropped. */
+    static QVector<SilenceUnit> collectUnits(const std::shared_ptr<TimelineItemModel> &timeline, const std::unordered_set<int> &selection);
+    /** @brief The first and last source frames used by a clip, whatever its speed */
+    static QPair<int, int> sourceRange(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
+    /** @brief The cached peak levels of the clip's audio stream (source audio, before effects) */
+    static QVector<int16_t> levelsForClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
+    /** @brief Applies @p action to the silent spans of every unit, as one undo entry "Remove silence".
+     *  @param spans spans[i] are the spans of units[i], in timeline frames from the clip's start
+     *  @param skippedNames receives the clip names of units that were not edited
+     *  Spans are clamped so they never reach into a same-track mix. Ripple and gaps only touch the units' own tracks,
+     *  whether or not those tracks are active. Returns false and changes nothing if an edit fails. */
+    /** @brief Number of channels in the clip's audio stream, as the cached levels are interleaved */
+    static int channelsForClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
+    /** @brief Registers the "detect_silence" action in @p category of @p collection, with no default shortcut */
+    static QAction *createAction(KActionCollection *collection, KActionCategory *category);
+    static bool apply(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<SilenceUnit> &units, const QVector<QVector<FrameSpan>> &spans,
+                      SilenceAction action, QStringList &skippedNames);
+};

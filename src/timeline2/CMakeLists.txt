@@ -7,6 +7,8 @@ set(kdenlive_SRCS
   timeline2/model/clipmodel.cpp
   timeline2/model/compositionmodel.cpp
   timeline2/model/groupsmodel.cpp
+  timeline2/model/silencedetector.cpp
+  timeline2/model/silenceremover.cpp
   timeline2/model/snapmodel.cpp
   timeline2/model/clipsnapmodel.cpp
   timeline2/model/timelinefunctions.cpp
@@ -18,6 +20,8 @@ set(kdenlive_SRCS
   timeline2/view/dialogs/speeddialog.cpp
   timeline2/view/dialogs/autotrackcreationdialog.cpp
   timeline2/view/dialogs/trackdialog.cpp
+  timeline2/view/dialogs/silencewaveform.cpp
+  timeline2/view/dialogs/silencedialog.cpp
   timeline2/view/previewmanager.cpp
   timeline2/view/qml/timelineplayhead.cpp
   timeline2/view/qml/timelinerecwaveform.cpp

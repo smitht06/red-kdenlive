@@ -23,6 +23,7 @@
 #include "effects/effectsrepository.hpp"
 #include "effects/effectstack/model/effectstackmodel.hpp"
 #include "glaxnimatelauncher.h"
+#include "jobs/audiolevels/audiolevelstask.h"
 #include "jobs/cachetask.h"
 #include "kdenlivesettings.h"
 #include "lib/audio/audioEnvelope.h"
@@ -33,9 +34,11 @@
 #include "timeline2/model/clipmodel.hpp"
 #include "timeline2/model/compositionmodel.hpp"
 #include "timeline2/model/groupsmodel.hpp"
+#include "timeline2/model/silenceremover.hpp"
 #include "timeline2/model/timelinefunctions.hpp"
 #include "timeline2/model/trackmodel.hpp"
 #include "timeline2/view/dialogs/clipdurationdialog.h"
+#include "timeline2/view/dialogs/silencedialog.h"
 #include "timeline2/view/dialogs/spacerdialog.h"
 #include "timeline2/view/dialogs/speeddialog.h"
 #include "timeline2/view/dialogs/trackdialog.h"
@@ -54,6 +57,7 @@
 #include <QFontDatabase>
 #include <QJsonArray>
 #include <QQuickItem>
+#include <QTimer>
 #include <QtMath>
 
 #include <memory>
@@ -3287,6 +3291,92 @@ void TimelineController::remapItemTime(int clipId)
     }
 }
 
+void TimelineController::detectSilence()
+{
+    const auto units = SilenceRemover::collectUnits(m_model, m_model->getCurrentSelection());
+    QVector<SilenceUnit> usable;
+    QStringList remapped;
+    for (const SilenceUnit &unit : units) {
+        if (unit.skip == SilenceUnit::TimeRemap) {
+            remapped << m_model->getClipName(unit.audioClipId);
+        } else {
+            usable << unit;
+        }
+    }
+    if (!remapped.isEmpty()) {
+        pCore->displayMessage(i18n("Time remapped clips are not supported, skipped: %1", remapped.join(QStringLiteral(", "))), InformationMessage);
+    }
+    if (usable.isEmpty()) {
+        if (remapped.isEmpty()) {
+            pCore->displayMessage(i18n("Select a clip with audio to detect silence"), ErrorMessage);
+        }
+        return;
+    }
+
+    QVector<SilenceClipInfo> clips;
+    // Units of the same bin clip share one levels job
+    QMap<QString, QVector<int>> unitsByBinId;
+    for (int i = 0; i < usable.size(); ++i) {
+        const int clipId = usable.at(i).audioClipId;
+        const QPair<int, int> range = SilenceRemover::sourceRange(m_model, clipId);
+        clips << SilenceClipInfo{m_model->getClipName(clipId), SilenceRemover::channelsForClip(m_model, clipId), range.first, range.second,
+                                 m_model->getClipSpeed(clipId)};
+        unitsByBinId[getClipBinId(clipId)] << i;
+    }
+
+    SilenceDialog dialog(clips, pCore->getCurrentFps(), qApp->activeWindow());
+    auto feedLevels = [this, &dialog, &usable](const QVector<int> &indexes) {
+        bool ready = true;
+        for (int i : indexes) {
+            const QVector<int16_t> levels = SilenceRemover::levelsForClip(m_model, usable.at(i).audioClipId);
+            if (levels.isEmpty()) {
+                ready = false;
+            } else {
+                dialog.setLevels(i, levels);
+            }
+        }
+        return ready;
+    };
+    QTimer progressTimer;
+    QMap<QString, QVector<int>> pending;
+    for (auto it = unitsByBinId.cbegin(); it != unitsByBinId.cend(); ++it) {
+        if (feedLevels(it.value())) {
+            continue;
+        }
+        const auto binClip = pCore->projectItemModel()->getClipByBinID(it.key());
+        if (!binClip) {
+            continue;
+        }
+        pending.insert(it.key(), it.value());
+        connect(binClip.get(), &ProjectClip::audioThumbReady, &dialog, [feedLevels, indexes = it.value()]() { feedLevels(indexes); });
+        AudioLevelsTask::start(ObjectId(KdenliveObjectType::BinClip, it.key().toInt(), QUuid()), binClip.get(), false);
+    }
+    if (!pending.isEmpty()) {
+        connect(&progressTimer, &QTimer::timeout, &dialog, [&dialog, &pending]() {
+            for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
+                const int percent = pCore->taskManager.getJobProgressForClip(ObjectId(KdenliveObjectType::BinClip, it.key().toInt(), QUuid()));
+                for (int i : it.value()) {
+                    dialog.setProgress(i, percent);
+                }
+            }
+        });
+        progressTimer.start(250);
+    }
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    progressTimer.stop();
+    QStringList skippedNames;
+    if (!SilenceRemover::apply(m_model, usable, dialog.spans(), dialog.action(), skippedNames)) {
+        pCore->displayMessage(i18n("Could not remove silence"), ErrorMessage);
+        return;
+    }
+    if (!skippedNames.isEmpty()) {
+        pCore->displayMessage(i18n("Clips with a locked or offset partner were skipped: %1", skippedNames.join(QStringLiteral(", "))), InformationMessage);
+    }
+}
+
 void TimelineController::changeItemSpeed(int clipId, double speed)
 {
     Fun undo = []() { return true; };
@@ -4661,6 +4751,11 @@ TimelineController::SelectionState TimelineController::selectionState(const std:
             state.audioAndVideoClipCount += clip->canBeVideo() && clip->canBeAudio();
             state.doesAnyClipHaveTimeRemap |= clip->hasTimeRemap();
             state.doesAnyClipHaveSpeedAdjustment |= !qFuzzyCompare(1., clip->getSpeed());
+            if (!state.hasClipWithAudio) {
+                const int partner = m_model->m_groups->getSplitPartner(item);
+                state.hasClipWithAudio = clipState == PlaylistState::AudioOnly ||
+                                         (partner != -1 && m_model->isClip(partner) && m_model->getClipPtr(partner)->clipState() == PlaylistState::AudioOnly);
+            }
         } else if (m_model->isComposition(item)) {
             ++state.compositionCount;
         } else if (m_model->isSubTitle(item)) {

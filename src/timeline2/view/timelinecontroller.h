@@ -101,6 +101,8 @@ public:
         bool hasSelectedMix{false};
         bool allEnabled{false};
         bool allDisabled{false};
+        /** @brief A selected clip is audio, or has a grouped audio partner. */
+        bool hasClipWithAudio{false};
     };
     /** @brief Snapshot of selected timeline items and mix, without updating the UI. */
     SelectionState selectionState() const;
@@ -698,6 +700,8 @@ public:
 
     /** @brief Change a clip item's speed in timeline */
     Q_INVOKABLE void changeItemSpeed(int clipId, double speed);
+    /** @brief Open the silence detection dialog for the selected clips that have audio */
+    Q_INVOKABLE void detectSilence();
     /** @brief Activate time remap on the clip */
     void remapItemTime(int clipId);
     /** @brief Delete selected zone and fill gap by moving following clips

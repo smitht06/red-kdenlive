@@ -32,6 +32,7 @@ class MarkerListModel : public QAbstractListModel, public enable_shared_from_thi
 
     friend class ClipController;
     friend class KdenliveDoc;
+    friend class SilenceRemover;
 
 public:
     /** @brief Construct a marker list bound to the bin clip with given id */

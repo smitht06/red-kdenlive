@@ -29,19 +29,16 @@ QString getMltRepositoryPath()
         }
 
         qDebug() << varname << "envvar is set, try to use it for MLT repository path";
-        QString repositoryPath = QDir::cleanPath(qgetenv(varname) + QDir::separator() + QStringLiteral("lib/mlt"));
-        if (!QFile::exists(repositoryPath)) {
-            qDebug() << repositoryPath << "does not exist ($" << varname << "/lib/mlt)";
-            QString repositoryPath = QDir::cleanPath(qgetenv(varname) + QDir::separator() + QStringLiteral("lib/mlt-7"));
+        // lib/mlt and lib/mlt-7 on Linux and Windows, plugins/mlt in Craft's macOS layout
+        for (auto subdir : {"lib/mlt", "lib/mlt-7", "plugins/mlt"}) {
+            const QString repositoryPath = QDir::cleanPath(qgetenv(varname) + QDir::separator() + QLatin1String(subdir));
+            if (QFile::exists(repositoryPath)) {
+                qDebug() << "Using this path as MLT repository path:" << repositoryPath;
+                return repositoryPath;
+            }
+            qDebug() << repositoryPath << "does not exist ($" << varname << "/" << subdir << ")";
         }
-        if (!QFile::exists(repositoryPath)) {
-            qDebug() << repositoryPath << "does not exist ($" << varname << "/lib/mlt-7)";
-            return {};
-        }
-
-        qDebug() << "Using this path as MLT repository path:" << repositoryPath;
-
-        return repositoryPath;
+        return {};
     }
     return {};
 }

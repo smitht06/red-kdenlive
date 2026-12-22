@@ -392,3 +392,30 @@ TEST_CASE_METHOD(SelectionProject, "Timeline selection payload aggregates time w
     CHECK_FALSE(clear().doesAnyClipHaveSpeedAdjustment);
     CHECK_FALSE(emitted.doesAnyClipHaveTimeRemap);
 }
+
+TEST_CASE_METHOD(SelectionProject, "SD-1 SD-4 Detect Silence needs a clip with audio", "[TimelineSelection][silence]")
+{
+    create();
+    QMap<int, QString> audioInfo;
+    audioInfo.insert(1, QStringLiteral("stream1"));
+    KdenliveTests::setAudioTargets(timeline, audioInfo);
+    const QString av = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), pCore->projectItemModel(), 50);
+    const QString color = KdenliveTests::createProducer(pCore->getProjectProfile(), "red", pCore->projectItemModel());
+    int video = -1;
+    REQUIRE(timeline->requestClipInsertion(av, timeline->getTrackIndexFromPosition(2), 0, video));
+    const int audio = timeline->getClipSplitPartner(video);
+    REQUIRE(audio > -1);
+    const int colorClip = insert(color, 100);
+
+    // SD-1: the video part of an A/V clip has a grouped audio partner
+    CHECK(select({video}).hasClipWithAudio);
+    CHECK(select({audio}).hasClipWithAudio);
+    CHECK(select({video, colorClip}).hasClipWithAudio);
+    // SD-4: a video-only clip with no audio partner
+    CHECK_FALSE(select({colorClip}).hasClipWithAudio);
+    CHECK_FALSE(clear().hasClipWithAudio);
+    // Once its audio is deleted, the video part has no audio either
+    REQUIRE(timeline->requestClipUngroup(video));
+    REQUIRE(timeline->requestItemDeletion(audio));
+    CHECK_FALSE(select({video}).hasClipWithAudio);
+}

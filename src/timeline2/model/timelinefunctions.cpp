@@ -862,7 +862,7 @@ bool TimelineFunctions::extractZone(const std::shared_ptr<TimelineItemModel> &ti
 }
 
 bool TimelineFunctions::extractZoneWithUndo(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<int> &tracks, QPoint zone, bool liftOnly,
-                                            int clipToUnGroup, std::unordered_set<int> clipsToRegroup, Fun &undo, Fun &redo)
+                                            int clipToUnGroup, std::unordered_set<int> clipsToRegroup, Fun &undo, Fun &redo, bool useTargets)
 {
     // Start undoable command
     bool result = true;
@@ -877,7 +877,7 @@ bool TimelineFunctions::extractZoneWithUndo(const std::shared_ptr<TimelineItemMo
         result = result && TimelineFunctions::liftZone(timeline, trackId, zone, undo, redo);
     }
     if (result && !liftOnly) {
-        result = TimelineFunctions::removeSpace(timeline, zone, undo, redo, tracks);
+        result = TimelineFunctions::removeSpace(timeline, zone, undo, redo, tracks, useTargets);
     }
     if (clipsToRegroup.size() > 1) {
         result = timeline->requestClipsGroup(clipsToRegroup, undo, redo);

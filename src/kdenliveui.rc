@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!DOCTYPE kpartgui SYSTEM "kpartgui.dtd">
-<kpartgui name="kdenlive" version="253" translationDomain="kdenlive">
+<kpartgui name="kdenlive" version="256" translationDomain="kdenlive">
   <MenuBar>
     <Menu name="file">
       <Action name="file_new"/>
@@ -129,6 +129,7 @@
         <Action name="cut_timeline_clip"/>
         <Action name="mix_clip"/>
         <Action name="edit_item_speed"/>
+        <Action name="detect_silence"/>
         <Action name="clip_split"/>
         <Action name="clip_enable_all"/>
         <Action name="clip_disable_all"/>

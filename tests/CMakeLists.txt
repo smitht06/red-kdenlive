@@ -37,6 +37,10 @@ set(KdenliveTest_SOURCES
     replacetest.cpp
     selectionstatetest.cpp
     sequencetest.cpp
+    silenceactiontest.cpp
+    silencedetectortest.cpp
+    silencedialogtest.cpp
+    silenceremovertest.cpp
     snaptest.cpp
     spacertest.cpp
     subtitlestest.cpp

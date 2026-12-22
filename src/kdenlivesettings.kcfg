@@ -1445,6 +1445,26 @@
       <default>0</default>
     </entry>
 
+    <entry name="silencethreshold" type="Double">
+      <label>Level in dB below which audio counts as silence.</label>
+      <default>-30</default>
+    </entry>
+
+    <entry name="silenceminlength" type="Double">
+      <label>Shortest silence, in seconds, that silence detection acts on.</label>
+      <default>0.3</default>
+    </entry>
+
+    <entry name="silencepadding" type="Double">
+      <label>Seconds of audio kept at each edge of a detected silence.</label>
+      <default>0.15</default>
+    </entry>
+
+    <entry name="silenceaction" type="Int">
+      <label>What silence detection does: 0 ripple delete, 1 cut leaving gaps, 2 add markers.</label>
+      <default>0</default>
+    </entry>
+
     <entry name="mltdeinterlacer" type="String">
       <label>Name of the chosen deinterlacer.</label>
       <default>onefield</default>

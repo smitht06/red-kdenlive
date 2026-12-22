@@ -23,3 +23,8 @@ compile_commands.json
 
 # Artefacts from running KDE CI locally
 kde-ci-reports/*
+
+# grillspec (local planning workflow, not part of the codebase)
+.grillspec/
+openspec/
+AGENTS.md

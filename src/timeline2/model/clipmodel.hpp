@@ -184,6 +184,7 @@ public:
     friend class TimelineItemModel;
     friend class TimelineController;
     friend struct TimelineFunctions;
+    friend class SilenceRemover;
     friend class OtioExport;
     friend class OtioImport;
 
