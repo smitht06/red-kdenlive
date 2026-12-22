@@ -111,3 +111,63 @@ TEST_CASE("TE-10 TE-12 the transcript round-trips through JSON and the bin clip,
     clip.reset();
     pCore->projectManager()->closeCurrentDocument(false, false);
 }
+
+TEST_CASE("TE-7 TE-8 Whisper is preferred and VOSK is the fallback with an install offer", "[textedit]")
+{
+    REQUIRE(Transcript::chooseEngine(true, true) == SpeechEngine::Whisper);
+    REQUIRE(Transcript::chooseEngine(true, false) == SpeechEngine::Whisper);
+    REQUIRE(Transcript::chooseEngine(false, true) == SpeechEngine::Vosk);
+    REQUIRE(Transcript::chooseEngine(false, false) == SpeechEngine::None);
+    REQUIRE(Transcript::offerWhisperInstall(SpeechEngine::Vosk));
+    REQUIRE_FALSE(Transcript::offerWhisperInstall(SpeechEngine::Whisper));
+    REQUIRE_FALSE(Transcript::offerWhisperInstall(SpeechEngine::None));
+}
+
+TEST_CASE("VOSK output becomes words in source seconds", "[textedit]")
+{
+    const QByteArray json(R"({"result":[{"start":1.0,"end":1.4,"word":"hello"},{"start":1.5,"end":1.9,"word":"there"}],"text":"hello there"})");
+    const auto words = Transcript::parseVosk(json, 10.);
+    REQUIRE(words.size() == 2);
+    REQUIRE(words.at(0).text == QStringLiteral("hello"));
+    REQUIRE(words.at(0).start == Approx(11.));
+    REQUIRE(words.at(0).end == Approx(11.4));
+    REQUIRE(words.at(0).sentenceStart);
+    REQUIRE(words.at(1).text == QStringLiteral("there"));
+    REQUIRE(words.at(1).start == Approx(11.5));
+    REQUIRE_FALSE(words.at(1).sentenceStart);
+    REQUIRE(Transcript::parseVosk(QByteArray(R"({"text":""})"), 0.).isEmpty());
+}
+
+TEST_CASE("Whisper output becomes words in source seconds", "[textedit]")
+{
+    const auto words = Transcript::parseWhisper(QStringLiteral("[0>2]\n[0.1>0.5]Um,\n[0.6>1.0]hi\n[2.5>4]\n[2.6>3.0]bye\n"), 10.);
+    REQUIRE(words.size() == 3);
+    REQUIRE(words.at(0).text == QStringLiteral("Um,"));
+    REQUIRE(words.at(0).start == Approx(10.1));
+    REQUIRE(words.at(0).end == Approx(10.5));
+    REQUIRE(words.at(0).sentenceStart);
+    REQUIRE(words.at(1).text == QStringLiteral("hi"));
+    REQUIRE(words.at(1).start == Approx(10.6));
+    REQUIRE_FALSE(words.at(1).sentenceStart);
+    REQUIRE(words.at(2).text == QStringLiteral("bye"));
+    REQUIRE(words.at(2).sentenceStart);
+    REQUIRE(Transcript::parseWhisper(QStringLiteral("Detected language: English\n"), 0.).isEmpty());
+}
+
+TEST_CASE("TE-9 the job only transcribes the used range", "[textedit]")
+{
+    const QStringList whisper = Transcript::jobArguments(SpeechEngine::Whisper, QStringLiteral("whisper.py"), QStringLiteral("/a/b.mp4"), 10., 20.,
+                                                         QStringLiteral("base"), QString(), QStringLiteral("en"), QStringLiteral("/tmp/x.wav"));
+    REQUIRE(whisper.first() == QStringLiteral("whisper.py"));
+    REQUIRE(whisper.contains(QStringLiteral("--in_point=10")));
+    REQUIRE(whisper.contains(QStringLiteral("--out_point=10")));
+    REQUIRE(whisper.contains(QStringLiteral("--model=base")));
+    REQUIRE(whisper.contains(QStringLiteral("--task=transcribe")));
+    REQUIRE(whisper.contains(QStringLiteral("--temporary_file=/tmp/x.wav")));
+    const QStringList vosk = Transcript::jobArguments(SpeechEngine::Vosk, QStringLiteral("vosk.py"), QStringLiteral("/a/b.mp4"), 10., 20.,
+                                                      QStringLiteral("small-en"), QStringLiteral("/models"), QString(), QString());
+    REQUIRE(vosk.contains(QStringLiteral("--model_directory=/models")));
+    REQUIRE(vosk.contains(QStringLiteral("--model=small-en")));
+    REQUIRE(vosk.contains(QStringLiteral("--in_point=10")));
+    REQUIRE(vosk.contains(QStringLiteral("--out_point=10")));
+}

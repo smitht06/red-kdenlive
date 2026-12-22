@@ -5,6 +5,7 @@
 
 #include "transcript.hpp"
 #include "bin/projectclip.h"
+#include "kdenlivesettings.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -147,4 +148,84 @@ void Transcript::save(const std::shared_ptr<ProjectClip> &clip) const
     if (clip) {
         clip->setProducerProperty(property, QString::fromUtf8(toJson()));
     }
+}
+
+SpeechEngine Transcript::chooseEngine(bool whisperReady, bool voskReady)
+{
+    if (whisperReady) {
+        return SpeechEngine::Whisper;
+    }
+    return voskReady ? SpeechEngine::Vosk : SpeechEngine::None;
+}
+
+bool Transcript::offerWhisperInstall(SpeechEngine chosen)
+{
+    return chosen == SpeechEngine::Vosk;
+}
+
+QVector<TranscriptWord> Transcript::parseVosk(const QByteArray &json, double offsetSec)
+{
+    QVector<TranscriptWord> words;
+    const QJsonArray result = QJsonDocument::fromJson(json).object().value(QStringLiteral("result")).toArray();
+    for (const auto &value : result) {
+        const QJsonObject o = value.toObject();
+        TranscriptWord w;
+        w.text = o.value(QStringLiteral("word")).toString();
+        w.start = o.value(QStringLiteral("start")).toDouble() + offsetSec;
+        w.end = o.value(QStringLiteral("end")).toDouble() + offsetSec;
+        w.sentenceStart = words.isEmpty();
+        if (!w.text.isEmpty()) {
+            words << w;
+        }
+    }
+    return words;
+}
+
+QVector<TranscriptWord> Transcript::parseWhisper(const QString &lines, double offsetSec)
+{
+    QVector<TranscriptWord> words;
+    bool newSentence = true;
+    for (const QString &line : lines.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        if (!line.startsWith(QLatin1Char('[')) || !line.contains(QLatin1Char('>')) || !line.contains(QLatin1Char(']'))) {
+            continue;
+        }
+        const QString text = line.section(QLatin1Char(']'), 1).trimmed();
+        if (text.isEmpty()) {
+            newSentence = true;
+            continue;
+        }
+        TranscriptWord w;
+        w.text = text;
+        w.start = line.section(QLatin1Char('['), 1).section(QLatin1Char('>'), 0, 0).toDouble() + offsetSec;
+        w.end = line.section(QLatin1Char('>'), 1).section(QLatin1Char(']'), 0, 0).toDouble() + offsetSec;
+        w.sentenceStart = newSentence;
+        newSentence = false;
+        words << w;
+    }
+    return words;
+}
+
+QStringList Transcript::jobArguments(SpeechEngine engine, const QString &script, const QString &source, double inSec, double outSec, const QString &model,
+                                     const QString &modelDir, const QString &language, const QString &tmpWav)
+{
+    // The scripts read --out_point as a duration (ffmpeg -t), and report times from the in point
+    const QString in = QStringLiteral("--in_point=%1").arg(inSec);
+    const QString duration = QStringLiteral("--out_point=%1").arg(outSec - inSec);
+    if (engine == SpeechEngine::Whisper) {
+        // Always transcribe: translated words would not match the audio they are cut from
+        QStringList args{script,
+                         QStringLiteral("--src=\"%1\"").arg(source),
+                         QStringLiteral("--model=%1").arg(model),
+                         QStringLiteral("--task=transcribe"),
+                         QStringLiteral("--language=%1").arg(language),
+                         QStringLiteral("--ffmpeg_path=%1").arg(KdenliveSettings::ffmpegpath())};
+        if (!KdenliveSettings::whisperDevice().isEmpty()) {
+            args << QStringLiteral("--device=%1").arg(KdenliveSettings::whisperDevice());
+        }
+        args << in << duration << QStringLiteral("--temporary_file=%1").arg(tmpWav);
+        return args;
+    }
+    return {
+        script,  QStringLiteral("--model_directory=%1").arg(modelDir), QStringLiteral("--model=%1").arg(model), QStringLiteral("--src=\"%1\"").arg(source), in,
+        duration};
 }

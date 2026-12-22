@@ -50,4 +50,16 @@ public:
     static Transcript load(const std::shared_ptr<ProjectClip> &clip);
     /** @brief Stores the transcript on @p clip, without an undo entry */
     void save(const std::shared_ptr<ProjectClip> &clip) const;
+
+    /** @brief Whisper when it is ready, else VOSK when it is ready, else None */
+    static SpeechEngine chooseEngine(bool whisperReady, bool voskReady);
+    /** @brief True when the user should be offered to install Whisper, because VOSK was used instead */
+    static bool offerWhisperInstall(SpeechEngine chosen);
+    /** @brief Words of one VOSK JSON result; the first word starts a sentence. Times are shifted by @p offsetSec */
+    static QVector<TranscriptWord> parseVosk(const QByteArray &json, double offsetSec);
+    /** @brief Words of Whisper's "[start>end]text" lines; a line without text starts a sentence. Times are shifted by @p offsetSec */
+    static QVector<TranscriptWord> parseWhisper(const QString &lines, double offsetSec);
+    /** @brief The speech script arguments that transcribe source seconds [@p inSec, @p outSec] of @p source */
+    static QStringList jobArguments(SpeechEngine engine, const QString &script, const QString &source, double inSec, double outSec, const QString &model,
+                                    const QString &modelDir, const QString &language, const QString &tmpWav);
 };
