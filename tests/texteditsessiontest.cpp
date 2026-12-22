@@ -13,6 +13,8 @@
 #include "timeline2/model/texteditsession.hpp"
 #include "timeline2/model/timelinefunctions.hpp"
 
+#include <KLocalizedString>
+
 namespace {
 struct TextFixture
 {
@@ -56,6 +58,43 @@ struct TextFixture
         int audio = timeline->getClipSplitPartner(video);
         REQUIRE(audio > -1);
         return {video, audio};
+    }
+
+    // Stores a transcript of the given words, each 10 frames long and 15 frames apart from source frame 15
+    void setTexts(const QStringList &texts)
+    {
+        Transcript t;
+        QVector<TranscriptWord> words;
+        for (int i = 0; i < texts.size(); ++i) {
+            TranscriptWord w;
+            w.text = texts.at(i);
+            w.start = (15 + i * 15) / fps;
+            w.end = (25 + i * 15) / fps;
+            w.sentenceStart = i == 0;
+            words << w;
+        }
+        t.merge(words, qMakePair(0, 499), fps);
+        t.save(binModel->getClipByBinID(binId));
+    }
+
+    // Puts a clip on an audio track other than @p audioTrack, returns its id
+    int insertMusic(int audioTrack, int position)
+    {
+        int musicTrack = -1;
+        for (int tid : timeline->getTracksIds(true)) {
+            if (tid != audioTrack) {
+                musicTrack = tid;
+            }
+        }
+        REQUIRE(musicTrack > -1);
+        int music = -1;
+        REQUIRE(timeline->requestClipInsertion(binId, musicTrack, position, music, true, true, false));
+        if (timeline->getClipSplitPartner(music) > -1) {
+            const int other = timeline->getClipSplitPartner(music);
+            REQUIRE(timeline->requestClipUngroup(music));
+            REQUIRE(timeline->requestItemDeletion(other));
+        }
+        return music;
     }
 
     // Stores a transcript with one word per frame range (source frames, end exclusive)
@@ -325,4 +364,135 @@ TEST_CASE("TE-21 TE-22 words inside a mix are kept and reported", "[textedit]")
     REQUIRE(spans.size() == 1);
     REQUIRE(spans.at(0).start == 0);
     REQUIRE(spans.at(0).end == mixStart - 100 + 1 - 2);
+}
+
+namespace {
+int totalPlaytime(TextEditSession &s, const std::shared_ptr<TimelineItemModel> &timeline)
+{
+    int total = 0;
+    for (int piece : s.audioPieces()) {
+        total += timeline->getClipPlaytime(piece);
+    }
+    return total;
+}
+} // namespace
+
+TEST_CASE("TE-13 TE-14 deleting a word ripples the clip's tracks only", "[textedit]")
+{
+    TextFixture f;
+    f.setWords({{90, 101}, {110, 120}, {130, 140}});
+    auto av = f.insertAV(0);
+    auto next = f.insertAV(500);
+    const int music = f.insertMusic(f.timeline->getClipTrackId(av.second), 150);
+    const int musicLength = f.timeline->getClipPlaytime(music);
+    TextEditSession session(f.timeline, av.first);
+    const int undoCount = f.undoStack->count();
+    QString message;
+    REQUIRE(session.deleteWords({1}, 2, i18n("Delete words"), message) == TextEditResult::Done);
+    REQUIRE(f.undoStack->count() == undoCount + 1);
+    REQUIRE(totalPlaytime(session, f.timeline) == 475);
+    REQUIRE(f.timeline->getClipPosition(next.first) == 475);
+    REQUIRE(f.timeline->getClipPosition(next.second) == 475);
+    REQUIRE(visibleTexts(session) == QStringList({QStringLiteral("w0"), QStringLiteral("w2")}));
+    // TE-14 the music on the other audio track does not move
+    REQUIRE(f.timeline->getClipPosition(music) == 150);
+    REQUIRE(f.timeline->getClipPlaytime(music) == musicLength);
+    REQUIRE(f.timeline->checkConsistency());
+}
+
+TEST_CASE("TE-15 each deletion is its own undo step", "[textedit]")
+{
+    TextFixture f;
+    f.setWords({{10, 20}, {30, 40}, {50, 60}, {70, 80}});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    const int undoCount = f.undoStack->count();
+    QString message;
+    REQUIRE(session.deleteWords({1}, 2, i18n("Delete words"), message) == TextEditResult::Done);
+    REQUIRE(visibleTexts(session) == QStringList({QStringLiteral("w0"), QStringLiteral("w2"), QStringLiteral("w3")}));
+    REQUIRE(session.deleteWords({1}, 2, i18n("Delete words"), message) == TextEditResult::Done);
+    REQUIRE(visibleTexts(session) == QStringList({QStringLiteral("w0"), QStringLiteral("w3")}));
+    REQUIRE(f.undoStack->count() == undoCount + 2);
+    f.undoStack->undo();
+    REQUIRE(visibleTexts(session) == QStringList({QStringLiteral("w0"), QStringLiteral("w2"), QStringLiteral("w3")}));
+}
+
+TEST_CASE("TE-23 a deletion on a locked track is refused", "[textedit]")
+{
+    TextFixture f;
+    f.setWords({{10, 20}, {30, 40}, {50, 60}});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    f.timeline->setTrackLockedState(f.timeline->getClipTrackId(av.second), true);
+    const int undoCount = f.undoStack->count();
+    QString message;
+    REQUIRE(session.deleteWords({1}, 2, i18n("Delete words"), message) == TextEditResult::Refused);
+    REQUIRE_FALSE(message.isEmpty());
+    REQUIRE(f.undoStack->count() == undoCount);
+    REQUIRE(f.timeline->getClipPlaytime(av.second) == 500);
+    REQUIRE(visibleTexts(session).size() == 3);
+}
+
+TEST_CASE("TE-31 Remove filler words deletes them all in one undo step", "[textedit]")
+{
+    TextFixture f;
+    QStringList texts;
+    for (int i = 0; i < 12; ++i) {
+        texts << QStringLiteral("word%1").arg(i) << (i % 2 ? QStringLiteral("Um,") : QStringLiteral("uhh"));
+    }
+    f.setTexts(texts);
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    const int undoCount = f.undoStack->count();
+    QString message;
+    REQUIRE(session.removeFillers(2, message) == TextEditResult::Done);
+    REQUIRE(f.undoStack->count() == undoCount + 1);
+    const QStringList left = visibleTexts(session);
+    REQUIRE(left.size() == 12);
+    REQUIRE(std::none_of(left.cbegin(), left.cend(), [](const QString &w) { return Transcript::isFiller(w); }));
+    f.undoStack->undo();
+    REQUIRE(visibleTexts(session) == texts);
+}
+
+TEST_CASE("TE-32 Remove silence cuts every no-speech span in one undo step", "[textedit]")
+{
+    TextFixture f;
+    f.setWords({{10, 20}, {22, 30}, {60, 70}, {100, 110}});
+    {
+        Transcript t = Transcript::load(f.binModel->getClipByBinID(f.binId));
+        t.words[2].sentenceStart = true;
+        t.words[3].sentenceStart = true;
+        t.save(f.binModel->getClipByBinID(f.binId));
+    }
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    const int undoCount = f.undoStack->count();
+    QString message;
+    REQUIRE(session.removeNoSpeech(2, message) == TextEditResult::Done);
+    REQUIRE(f.undoStack->count() == undoCount + 1);
+    // Spans [0,8) [32,58) [72,98) [112,500) are gone
+    REQUIRE(totalPlaytime(session, f.timeline) == 500 - 8 - 26 - 26 - 388);
+    REQUIRE(visibleTexts(session).size() == 4);
+    f.undoStack->undo();
+    REQUIRE(totalPlaytime(session, f.timeline) == 500);
+}
+
+TEST_CASE("TE-37 Delete all matches removes every match in one undo step", "[textedit]")
+{
+    TextFixture f;
+    QStringList texts;
+    for (int i = 0; i < 7; ++i) {
+        texts << QStringLiteral("word%1").arg(i) << QStringLiteral("Darn!");
+    }
+    f.setTexts(texts);
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.first);
+    const int undoCount = f.undoStack->count();
+    QString message;
+    REQUIRE(session.deleteMatches(QStringLiteral("darn"), 2, message) == TextEditResult::Done);
+    REQUIRE(f.undoStack->count() == undoCount + 1);
+    REQUIRE(visibleTexts(session).size() == 7);
+    REQUIRE_FALSE(visibleTexts(session).contains(QStringLiteral("Darn!")));
+    f.undoStack->undo();
+    REQUIRE(visibleTexts(session) == texts);
 }

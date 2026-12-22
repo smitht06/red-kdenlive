@@ -7,10 +7,12 @@
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
+#include "editlog.hpp"
 #include "silenceremover.hpp"
 #include "timelineitemmodel.hpp"
 #include "trackmodel.hpp"
 
+#include <KLocalizedString>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
@@ -305,4 +307,96 @@ CutPlan TextEditSession::planNoSpeech(int margin) const
     cuts << qMakePair(words.last().end + margin, clipEnd);
     cuts.erase(std::remove_if(cuts.begin(), cuts.end(), [](const QPair<int, int> &c) { return c.second <= c.first; }), cuts.end());
     return spread(cuts);
+}
+
+TextEditResult TextEditSession::applyPlan(const CutPlan &plan, const QString &undoText, QString &message)
+{
+    const QString mixMessage = i18n("Words inside a mix cannot be deleted.");
+    if (plan.spans.isEmpty()) {
+        if (!plan.skippedInMix.isEmpty()) {
+            message = mixMessage;
+            return TextEditResult::SkippedMix;
+        }
+        return TextEditResult::Nothing;
+    }
+    QVector<SilenceUnit> units;
+    QVector<QVector<FrameSpan>> spans;
+    for (const auto &entry : plan.spans) {
+        const auto found = SilenceRemover::collectUnits(m_timeline, {entry.first});
+        if (found.size() != 1) {
+            message = i18n("The clip cannot be cut here.");
+            return TextEditResult::Refused;
+        }
+        if (found.first().skip != SilenceUnit::None) {
+            switch (found.first().skip) {
+            case SilenceUnit::LockedPartner:
+                message = i18n("The clip cannot be cut: one of its tracks is locked.");
+                break;
+            case SilenceUnit::TimeRemap:
+                message = i18n("The clip cannot be cut: it uses time remapping.");
+                break;
+            default:
+                message = i18n("The clip cannot be cut: its audio and video parts are not aligned.");
+                break;
+            }
+            return TextEditResult::Refused;
+        }
+        units << found.first();
+        spans << entry.second;
+    }
+    EditLog log;
+    QStringList skipped;
+    if (!SilenceRemover::applyEdits(m_timeline, units, spans, SilenceAction::RippleDelete, skipped, log)) {
+        message = i18n("The clip could not be cut.");
+        return TextEditResult::Refused;
+    }
+    if (!log.isEmpty()) {
+        pCore->pushUndo(log.undo(), log.redo(), undoText);
+    }
+    if (!plan.skippedInMix.isEmpty()) {
+        message = mixMessage;
+        return TextEditResult::SkippedMix;
+    }
+    return log.isEmpty() ? TextEditResult::Nothing : TextEditResult::Done;
+}
+
+TextEditResult TextEditSession::deleteWords(const QVector<int> &visibleIndexes, int margin, const QString &undoText, QString &message)
+{
+    return applyPlan(planDelete(visibleIndexes, margin), undoText, message);
+}
+
+TextEditResult TextEditSession::removeFillers(int margin, QString &message)
+{
+    const auto words = visibleWords();
+    QVector<int> fillers;
+    for (int i = 0; i < words.size(); ++i) {
+        if (Transcript::isFiller(m_transcript.words.at(words.at(i).word).text)) {
+            fillers << i;
+        }
+    }
+    return applyPlan(planDelete(fillers, margin), i18n("Remove filler words"), message);
+}
+
+QVector<int> TextEditSession::matches(const QString &query) const
+{
+    const auto words = visibleWords();
+    QStringList texts;
+    for (const auto &w : words) {
+        texts << m_transcript.words.at(w.word).text;
+    }
+    QVector<int> result;
+    for (const auto &match : Transcript::findMatches(texts, query)) {
+        result << match;
+    }
+    return result;
+}
+
+TextEditResult TextEditSession::deleteMatches(const QString &query, int margin, QString &message)
+{
+    return applyPlan(planDelete(matches(query), margin), i18n("Delete all matches"), message);
+}
+
+TextEditResult TextEditSession::removeNoSpeech(int margin, QString &message)
+{
+    return applyPlan(planNoSpeech(margin), i18n("Remove silence"), message);
 }

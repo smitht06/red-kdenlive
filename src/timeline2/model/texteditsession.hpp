@@ -31,6 +31,8 @@ struct VisibleWord
     bool bleeped{false};
 };
 
+enum class TextEditResult { Done, Nothing, SkippedMix, Refused };
+
 /** @brief The cuts that remove some words */
 struct CutPlan
 {
@@ -71,6 +73,18 @@ public:
     /** @brief The cuts that remove every "No speech" span: the gaps between sentences and before the first and after the last word */
     CutPlan planNoSpeech(int margin) const;
 
+    /** @brief Ripple-deletes visibleWords()[@p visibleIndexes] from the clip and its partner as one undo entry named @p undoText.
+     *  Returns Refused, with @p message saying why, when a piece cannot be edited; nothing is changed then. */
+    TextEditResult deleteWords(const QVector<int> &visibleIndexes, int margin, const QString &undoText, QString &message);
+    /** @brief Ripple-deletes every filler word, as one undo entry "Remove filler words" */
+    TextEditResult removeFillers(int margin, QString &message);
+    /** @brief Ripple-deletes every match of @p query, as one undo entry "Delete all matches" */
+    TextEditResult deleteMatches(const QString &query, int margin, QString &message);
+    /** @brief Ripple-deletes every "No speech" span, as one undo entry "Remove silence" */
+    TextEditResult removeNoSpeech(int margin, QString &message);
+    /** @brief Indexes into visibleWords() of every match of @p query */
+    QVector<int> matches(const QString &query) const;
+
 protected:
     /** @brief The group tag stored on @p clipId, empty if none */
     static QString tagOf(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
@@ -78,6 +92,8 @@ protected:
     QVector<QPair<int, int>> mixRegions() const;
     /** @brief Spreads timeline cuts [start, end) over the audio pieces */
     CutPlan spread(const QVector<QPair<int, int>> &cuts) const;
+    /** @brief Ripple-deletes the spans of @p plan as one undo entry */
+    TextEditResult applyPlan(const CutPlan &plan, const QString &undoText, QString &message);
     std::shared_ptr<TimelineItemModel> m_timeline;
     QString m_tag;
     QString m_binId;
