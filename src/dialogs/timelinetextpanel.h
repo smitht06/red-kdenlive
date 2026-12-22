@@ -52,6 +52,8 @@ public:
     QLineEdit *searchBox();
     QToolButton *nextButton();
     QToolButton *previousButton();
+    /** @brief Deletes the selected words: the match Next/Previous went to, shown in orange */
+    QPushButton *deleteMatchButton();
     /** @brief "3 of 12", "12 matches" or "No matches" */
     QLabel *matchLabel();
 
@@ -86,6 +88,8 @@ private:
     QToolButton *m_next;
     QToolButton *m_previous;
     QLabel *m_matchLabel;
+    QPushButton *m_deleteMatch;
+    void updateDeleteMatchButton();
     /** @brief Visible indexes of the words matching the search, and the one Next/Previous went to (-1: none yet) */
     QVector<int> m_matches;
     int m_currentMatch{-1};
@@ -105,7 +109,8 @@ private:
     /** @brief Index of the word at document position @p pos, -1 if none */
     int wordAt(int pos) const;
     void report(TextEditResult result, const QString &message);
-    void deleteSelection();
+    /** @brief Deletes the selected words; true if they were deleted */
+    bool deleteSelection();
     void muteSelection();
     void bleepSelection();
     void showContextMenu(const QPoint &pos);

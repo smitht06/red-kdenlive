@@ -330,3 +330,23 @@ TEST_CASE("The transcript text is larger than the interface and zooms with Ctrl"
     }
     KdenliveSettings::setSubtitleEditFontSize(saved);
 }
+
+TEST_CASE("The Delete Match button deletes the match Next went to, and Next then goes on from there", "[textedit]")
+{
+    PanelFixture f;
+    const int audio = f.clipWithWords({QStringLiteral("alpha"), QStringLiteral("beta"), QStringLiteral("alpha")}, {{10, 20}, {30, 40}, {50, 60}}, 100);
+    TimelineTextPanel panel;
+    panel.setSession(std::make_unique<TextEditSession>(f.timeline, audio));
+    panel.searchBox()->setText(QStringLiteral("alpha"));
+    REQUIRE_FALSE(panel.deleteMatchButton()->isEnabled());
+    panel.nextButton()->click();
+    REQUIRE(panel.deleteMatchButton()->isEnabled());
+    panel.deleteMatchButton()->click();
+    panel.refresh();
+    REQUIRE(panel.view()->toPlainText().simplified() == QStringLiteral("beta alpha"));
+    REQUIRE(panel.matchLabel()->text() == i18np("%1 match", "%1 matches", 1));
+    REQUIRE_FALSE(panel.deleteMatchButton()->isEnabled());
+    panel.nextButton()->click();
+    REQUIRE(panel.view()->textCursor().selectionStart() == panel.wordPosition(1));
+    REQUIRE(panel.view()->textCursor().selectedText() == QStringLiteral("alpha"));
+}

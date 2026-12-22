@@ -97,9 +97,21 @@ TimelineTextPanel::TimelineTextPanel(QWidget *parent)
     m_next->setEnabled(false);
     connect(m_next, &QToolButton::clicked, this, [this]() { goToMatch(1); });
     m_matchLabel = new QLabel(this);
+    m_deleteMatch = new QPushButton(QIcon::fromTheme(QStringLiteral("edit-delete")), i18n("Delete"), this);
+    m_deleteMatch->setToolTip(i18n("Delete the highlighted match (Delete key)"));
+    m_deleteMatch->setEnabled(false);
+    connect(m_deleteMatch, &QPushButton::clicked, this, [this]() {
+        const bool wasCurrent = m_currentMatch >= 0 && selectedWords().contains(m_matches.value(m_currentMatch, -1));
+        if (deleteSelection() && wasCurrent) {
+            // The following match takes its place in the list: Next goes to it
+            --m_currentMatch;
+        }
+    });
+    connect(m_view, &QTextEdit::selectionChanged, this, &TimelineTextPanel::updateDeleteMatchButton);
     searchRow->addWidget(m_previous);
     searchRow->addWidget(m_next);
     searchRow->addWidget(m_matchLabel);
+    searchRow->addWidget(m_deleteMatch);
     auto *deleteAll = new QPushButton(i18n("Delete All Matches"), this);
     auto *muteAll = new QPushButton(i18n("Mute All Matches"), this);
     auto *bleepAll = new QPushButton(i18n("Bleep All Matches"), this);
@@ -333,6 +345,7 @@ void TimelineTextPanel::refresh()
         m_highlighted = -1;
     }
     updateMatchLabel();
+    updateDeleteMatchButton();
     updateHighlight();
 }
 
@@ -349,6 +362,16 @@ QToolButton *TimelineTextPanel::nextButton()
 QToolButton *TimelineTextPanel::previousButton()
 {
     return m_previous;
+}
+
+QPushButton *TimelineTextPanel::deleteMatchButton()
+{
+    return m_deleteMatch;
+}
+
+void TimelineTextPanel::updateDeleteMatchButton()
+{
+    m_deleteMatch->setEnabled(m_session && m_view->textCursor().hasSelection());
 }
 
 QLabel *TimelineTextPanel::matchLabel()
@@ -523,13 +546,16 @@ void TimelineTextPanel::report(TextEditResult result, const QString &message)
     refresh();
 }
 
-void TimelineTextPanel::deleteSelection()
+bool TimelineTextPanel::deleteSelection()
 {
     const auto words = selectedWords();
     if (m_session && !words.isEmpty()) {
         QString message;
-        report(m_session->deleteWords(words, m_margin->value(), i18n("Delete words"), message), message);
+        const TextEditResult result = m_session->deleteWords(words, m_margin->value(), i18n("Delete words"), message);
+        report(result, message);
+        return result == TextEditResult::Done;
     }
+    return false;
 }
 
 void TimelineTextPanel::muteSelection()
@@ -610,7 +636,8 @@ bool TimelineTextPanel::eventFilter(QObject *watched, QEvent *event)
             }
         }
         if (key->key() == Qt::Key_Delete || key->key() == Qt::Key_Backspace) {
-            deleteSelection();
+            // Same as the Delete button, which also keeps Next's place in the matches
+            m_deleteMatch->click();
             return true;
         }
         if (key->matches(QKeySequence::Paste) || key->matches(QKeySequence::Cut)) {
