@@ -105,6 +105,19 @@ QVector<int16_t> SilenceRemover::levelsForClip(const std::shared_ptr<TimelineIte
 bool SilenceRemover::apply(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<SilenceUnit> &units, const QVector<QVector<FrameSpan>> &spans,
                            SilenceAction action, QStringList &skippedNames, const std::function<bool(int done, int total)> &progress)
 {
+    EditLog log;
+    if (!applyEdits(timeline, units, spans, action, skippedNames, log, progress)) {
+        return false;
+    }
+    if (!log.isEmpty()) {
+        pCore->pushUndo(log.undo(), log.redo(), i18n("Remove silence"));
+    }
+    return true;
+}
+
+bool SilenceRemover::applyEdits(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<SilenceUnit> &units, const QVector<QVector<FrameSpan>> &spans,
+                                SilenceAction action, QStringList &skippedNames, EditLog &outLog, const std::function<bool(int done, int total)> &progress)
+{
     // Rippling counts each span twice: once to cut it out, once to close its gap
     const int stepsPerSpan = action == SilenceAction::RippleDelete ? 2 : 1;
     int total = 0;
@@ -207,7 +220,11 @@ bool SilenceRemover::apply(const std::shared_ptr<TimelineItemModel> &timeline, c
         return false;
     }
     if (changed) {
-        pCore->pushUndo(log.undo(), log.redo(), i18n("Remove silence"));
+        outLog.record([&log](Fun &undo, Fun &redo) {
+            undo = log.undo();
+            redo = log.redo();
+            return true;
+        });
     }
     return true;
 }
@@ -271,39 +288,6 @@ bool SilenceRemover::closeGaps(const std::shared_ptr<TimelineItemModel> &timelin
         redo = spaceRedo;
         return true;
     });
-}
-
-bool SilenceRemover::EditLog::record(const std::function<bool(Fun &, Fun &)> &edit)
-{
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    const bool ok = edit(undo, redo);
-    m_undos->push_back(std::move(undo));
-    m_redos->push_back(std::move(redo));
-    return ok;
-}
-
-Fun SilenceRemover::EditLog::undo() const
-{
-    return [undos = m_undos]() {
-        bool ok = true;
-        for (auto it = undos->rbegin(); it != undos->rend(); ++it) {
-            ok = (*it)() && ok;
-        }
-        return ok;
-    };
-}
-
-Fun SilenceRemover::EditLog::redo() const
-{
-    return [redos = m_redos]() {
-        for (const Fun &redo : std::as_const(*redos)) {
-            if (!redo()) {
-                return false;
-            }
-        }
-        return true;
-    };
 }
 
 int SilenceRemover::channelsForClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)
