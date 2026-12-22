@@ -35,6 +35,10 @@ endif()
 option(USE_DBUS "Build components using DBus" ${USE_DBUS_DEFAULT})
 
 option(BUILD_DESIGNERPLUGIN "Build plugin for Qt Designer" OFF)
+if(APPLE)
+    # For a development install outside a packaged bundle (e.g. KDE Craft). Leave OFF when packaging.
+    option(MACOS_LINK_PREFIX_FREI0R "Link kdenlive.app/Contents/PlugIns/frei0r-1 to the install prefix frei0r plugins" OFF)
+endif()
 
 # Minimum versions of main dependencies.
 set(MLT_MIN_MAJOR_VERSION 7)

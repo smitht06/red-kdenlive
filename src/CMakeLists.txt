@@ -243,6 +243,20 @@ endif()
 
 target_link_libraries(kdenlive PUBLIC kdenliveLib kdenliveLibplugin)
 install(TARGETS kdenlive DESTINATION ${KDE_INSTALL_BINDIR})
+if(APPLE AND MACOS_LINK_PREFIX_FREI0R)
+    # MLT's frei0r module only searches <bundle>/Contents/PlugIns/frei0r-1, and no setting overrides it,
+    # so an unpackaged install links that folder to the prefix's frei0r plugins.
+    install(CODE "
+        set(_frei0r \"${CMAKE_INSTALL_PREFIX}/plugins/frei0r-1\")
+        set(_link \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${KDE_INSTALL_BINDIR}/kdenlive.app/Contents/PlugIns/frei0r-1\")
+        if(EXISTS \"\${_frei0r}\" AND NOT EXISTS \"\${_link}\")
+            message(STATUS \"Linking: \${_link} -> \${_frei0r}\")
+            get_filename_component(_dir \"\${_link}\" DIRECTORY)
+            file(MAKE_DIRECTORY \"\${_dir}\")
+            file(CREATE_LINK \"\${_frei0r}\" \"\${_link}\" SYMBOLIC)
+        endif()
+    ")
+endif()
 
 ## Kdenlive Lib
 target_include_directories(kdenliveLib PRIVATE
