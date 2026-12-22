@@ -702,6 +702,8 @@ public:
     Q_INVOKABLE void changeItemSpeed(int clipId, double speed);
     /** @brief Open the silence detection dialog for the selected clips that have audio */
     Q_INVOKABLE void detectSilence();
+    /** @brief Opens the selected clip in the Speech Editor's timeline mode */
+    Q_INVOKABLE void editByText();
     /** @brief Activate time remap on the clip */
     void remapItemTime(int clipId);
     /** @brief Delete selected zone and fill gap by moving following clips

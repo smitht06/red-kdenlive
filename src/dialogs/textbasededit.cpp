@@ -1794,3 +1794,10 @@ void TextBasedEdit::enableEditActions(bool enable, bool enableStart)
     button_search->setEnabled(enable);
     button_start->setEnabled(enableStart);
 }
+
+void TextBasedEdit::openTimelineClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)
+{
+    // Timeline mode is added by the next step of the change
+    Q_UNUSED(timeline)
+    Q_UNUSED(clipId)
+}

@@ -46,6 +46,7 @@ set(KdenliveTest_SOURCES
     snaptest.cpp
     spacertest.cpp
     subtitlestest.cpp
+    texteditactiontest.cpp
     texteditsessiontest.cpp
     timelinepreviewtest.cpp
     timelinepreviewtestb.cpp

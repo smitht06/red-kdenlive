@@ -278,6 +278,7 @@ void MainWindow::init()
     dockSubs->close();
 
     auto dockText = addDock(i18n("Speech Editor"), QStringLiteral("textedit"), pCore->textEditWidget(), KDDockWidgets::Location_OnRight);
+    m_textEditDock = dockText;
     dockText->close();
 
     auto dockRemap = addDock(i18n("Time Remapping"), QStringLiteral("timeremap"), pCore->timeRemapWidget(), KDDockWidgets::Location_OnRight);
@@ -2849,6 +2850,14 @@ void MainWindow::buildDynamicActions()
     kdenliveCategoryMap.insert(QStringLiteral("transcoderslist"), ts);
     kdenliveCategoryMap.insert(QStringLiteral("audiotranscoderslist"), ats);
     updateDockMenu();
+}
+
+void MainWindow::raiseSpeechEditor()
+{
+    if (m_textEditDock) {
+        m_textEditDock->show();
+        m_textEditDock->raise();
+    }
 }
 
 void MainWindow::updateDockMenu()

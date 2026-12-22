@@ -15,7 +15,10 @@
 #include "timelineitemmodel.hpp"
 #include "trackmodel.hpp"
 
+#include <KActionCategory>
+#include <KActionCollection>
 #include <KLocalizedString>
+#include <QAction>
 #include <QMap>
 #include <QSet>
 #include <QUuid>
@@ -688,4 +691,35 @@ bool TextEditSession::followBleeps(const QMap<int, QString> &bleepWords, EditLog
         }
     }
     return true;
+}
+
+QAction *TextEditSession::createAction(KActionCollection *collection, KActionCategory *category)
+{
+    auto *action = new QAction(QIcon::fromTheme(QStringLiteral("format-text-code")), i18n("Edit by Text…"), collection->parent());
+    action->setToolTip(i18n("Edit the clip by deleting, muting or bleeping words of its transcript"));
+    if (category) {
+        category->addAction(QStringLiteral("edit_by_text"), action);
+    } else {
+        collection->addAction(QStringLiteral("edit_by_text"), action);
+    }
+    action->setEnabled(false);
+    return action;
+}
+
+int TextEditSession::loadableClip(const std::shared_ptr<TimelineItemModel> &timeline, const std::unordered_set<int> &selection)
+{
+    if (selection.empty() || selection.size() > 2) {
+        return -1;
+    }
+    const int first = *selection.begin();
+    const int audio = audioClipFor(timeline, first);
+    if (audio < 0) {
+        return -1;
+    }
+    for (int id : selection) {
+        if (id != audio && id != timeline->getClipSplitPartner(audio)) {
+            return -1;
+        }
+    }
+    return audio;
 }

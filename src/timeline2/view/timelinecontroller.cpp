@@ -18,6 +18,7 @@
 #include "dialogs/importsubtitle.h"
 #include "dialogs/managesubtitles.h"
 #include "dialogs/speechdialog.h"
+#include "dialogs/textbasededit.h"
 #include "dialogs/timeremap.h"
 #include "doc/kdenlivedoc.h"
 #include "effects/effectsrepository.hpp"
@@ -34,6 +35,7 @@
 #include "timeline2/model/compositionmodel.hpp"
 #include "timeline2/model/groupsmodel.hpp"
 #include "timeline2/model/silenceremover.hpp"
+#include "timeline2/model/texteditsession.hpp"
 #include "timeline2/model/timelinefunctions.hpp"
 #include "timeline2/model/trackmodel.hpp"
 #include "timeline2/view/dialogs/clipdurationdialog.h"
@@ -3288,6 +3290,17 @@ void TimelineController::remapItemTime(int clipId)
         // Add remap effect
         Q_EMIT pCore->remapClip(clipId);
     }
+}
+
+void TimelineController::editByText()
+{
+    const int clipId = TextEditSession::loadableClip(m_model, m_model->getCurrentSelection());
+    if (clipId < 0) {
+        pCore->displayMessage(i18n("Select one clip with audio to edit it by text"), ErrorMessage);
+        return;
+    }
+    pCore->window()->raiseSpeechEditor();
+    pCore->textEditWidget()->openTimelineClip(m_model, clipId);
 }
 
 void TimelineController::detectSilence()

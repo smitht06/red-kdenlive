@@ -16,8 +16,12 @@
 #include <QString>
 #include <QVector>
 #include <memory>
+#include <unordered_set>
 
+class KActionCategory;
+class KActionCollection;
 class ProjectClip;
+class QAction;
 class TimelineItemModel;
 
 /** @brief A transcript word that is still in the timeline */
@@ -56,6 +60,10 @@ public:
     static const char *bleepProperty;
 
     TextEditSession(std::shared_ptr<TimelineItemModel> timeline, int clipId);
+    /** @brief Registers the disabled "edit_by_text" action in @p category of @p collection, with no default shortcut */
+    static QAction *createAction(KActionCollection *collection, KActionCategory *category);
+    /** @brief The audio clip to load when @p selection is one clip with audio or one grouped audio/video pair, else -1 */
+    static int loadableClip(const std::shared_ptr<TimelineItemModel> &timeline, const std::unordered_set<int> &selection);
     /** @brief The clip itself when it is on an audio track, else its grouped audio partner, else -1 */
     static int audioClipFor(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
     /** @brief The tag shared by the clip's pieces, empty when the clip has no audio */

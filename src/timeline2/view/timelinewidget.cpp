@@ -164,6 +164,7 @@ void TimelineWidget::populateActions(KActionCollection *actions)
     m_timelineClipMenu->addMenu(alignment);
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("edit_item_speed")));
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("detect_silence")));
+    m_timelineClipMenu->addAction(actions->action(QStringLiteral("edit_by_text")));
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("edit_item_remap")));
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("clip_in_project_tree")));
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("cut_timeline_clip")));

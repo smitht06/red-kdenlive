@@ -16,6 +16,7 @@
 
 class SpeechToText;
 class ProjectClip;
+class TimelineItemModel;
 
 /**
  * @class VideoTextEdit: Video speech text editor
@@ -146,6 +147,8 @@ public:
     explicit TextBasedEdit(QWidget *parent = nullptr);
     ~TextBasedEdit() override;
     void openClip(std::shared_ptr<ProjectClip>);
+    /** @brief Shows timeline clip @p clipId of @p timeline in timeline mode */
+    void openTimelineClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
 
 public Q_SLOTS:
     void deleteItem();

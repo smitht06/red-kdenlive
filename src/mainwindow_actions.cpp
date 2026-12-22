@@ -12,6 +12,7 @@
 #include "monitor/monitormanager.h"
 #include "project/projectmanager.h"
 #include "timeline2/model/silenceremover.hpp"
+#include "timeline2/model/texteditsession.hpp"
 #include "timeline2/view/timelinecontroller.h"
 #include "timeline2/view/timelinewidget.h"
 #include "transitions/transitionsrepository.hpp"
@@ -951,6 +952,8 @@ void MainWindow::setupActions()
 
     SilenceRemover::createAction(actionCollection(), clipActionCategory);
     m_actionNames.append(QStringLiteral("detect_silence"));
+    TextEditSession::createAction(actionCollection(), clipActionCategory);
+    m_actionNames.append(QStringLiteral("edit_by_text"));
 
     act = addAction(QStringLiteral("edit_item_remap"), i18n("Time Remap"), QIcon::fromTheme(QStringLiteral("speedometer")), QKeySequence(), clipActionCategory);
     act->setCheckable(true);
@@ -1276,6 +1279,7 @@ void MainWindow::updateTimelineSelectionActions(const TimelineController::Select
         ->setEnabled(allItemsAreClips && state.clipCounts.value(ClipType::Color) == 0 && state.clipCounts.value(ClipType::Image) == 0 &&
                      !state.doesAnyClipHaveTimeRemap);
     actionCollection()->action(QStringLiteral("detect_silence"))->setEnabled(state.hasClipWithAudio);
+    actionCollection()->action(QStringLiteral("edit_by_text"))->setEnabled(singleClipOrPair && state.hasClipWithAudio);
 
     QAction *splitClip = actionCollection()->action(QStringLiteral("clip_split"));
     splitClip->setEnabled(restoreVideo || restoreAudio);

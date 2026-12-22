@@ -87,6 +87,8 @@ public:
     friend class KdenliveSettingsDialog;
 
     explicit MainWindow(QWidget *parent = nullptr);
+    /** @brief Shows the Speech Editor dock and brings it to the front */
+    void raiseSpeechEditor();
     /** @brief Initialises the main window.
      * @param MltPath (optional) path to MLT environment
      * @param Url (optional) file to open
@@ -279,6 +281,7 @@ private:
     Monitor *m_clipMonitor{nullptr};
 
     KDDockWidgets::QtWidgets::DockWidget *m_projectMonitorDock{nullptr};
+    KDDockWidgets::QtWidgets::DockWidget *m_textEditDock{nullptr};
     Monitor *m_projectMonitor{nullptr};
 
     AudioGraphSpectrum *m_audioSpectrum{nullptr};
