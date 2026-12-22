@@ -209,3 +209,120 @@ TEST_CASE("Words of a 200% clip map to half the timeline distance", "[textedit]"
     REQUIRE(words.at(0).start == 110);
     REQUIRE(words.at(0).end == 115);
 }
+
+namespace {
+QVector<FrameSpan> spansOf(const CutPlan &plan, int pieceId)
+{
+    for (const auto &entry : plan.spans) {
+        if (entry.first == pieceId) {
+            return entry.second;
+        }
+    }
+    return {};
+}
+
+bool sameSpans(const QVector<FrameSpan> &a, const QVector<QPair<int, int>> &b)
+{
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (int i = 0; i < a.size(); ++i) {
+        if (a.at(i).start != b.at(i).first || a.at(i).end != b.at(i).second) {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
+TEST_CASE("TE-13 a deletion keeps the margin next to the remaining words", "[textedit]")
+{
+    TextFixture f;
+    // w0's last frame is 100, w2 starts at 130
+    f.setWords({{90, 101}, {110, 120}, {130, 140}});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.second);
+    const CutPlan plan = session.planDelete({1}, 2);
+    REQUIRE(plan.skippedInMix.isEmpty());
+    REQUIRE(plan.spans.size() == 1);
+    REQUIRE(sameSpans(spansOf(plan, av.second), {{103, 128}}));
+}
+
+TEST_CASE("TE-16 deleting the first word cuts from the clip start", "[textedit]")
+{
+    TextFixture f;
+    f.setWords({{10, 20}, {30, 40}});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.second);
+    REQUIRE(sameSpans(spansOf(session.planDelete({0}, 2), av.second), {{0, 28}}));
+    // and the last word cuts to the clip end
+    REQUIRE(sameSpans(spansOf(session.planDelete({1}, 2), av.second), {{22, 500}}));
+}
+
+TEST_CASE("TE-17 nothing is cut when the margins cover the word", "[textedit]")
+{
+    TextFixture f;
+    f.setWords({{90, 100}, {100, 103}, {103, 113}});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.second);
+    REQUIRE(session.planDelete({1}, 2).spans.isEmpty());
+}
+
+TEST_CASE("A cut across two pieces is split per piece and skips what lies between them", "[textedit]")
+{
+    TextFixture f;
+    f.setWords({{30, 40}, {45, 48}, {62, 65}, {75, 85}});
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.second);
+    REQUIRE(TimelineFunctions::requestClipCut(f.timeline, av.second, 50));
+    REQUIRE(TimelineFunctions::requestClipCut(f.timeline, pieceAt(session, f.timeline, 60), 60));
+    REQUIRE(f.timeline->requestItemDeletion(pieceAt(session, f.timeline, 55)));
+    const auto pieces = session.audioPieces();
+    REQUIRE(pieces.size() == 2);
+    const CutPlan plan = session.planDelete({1, 2}, 2);
+    REQUIRE(sameSpans(spansOf(plan, pieces.at(0)), {{42, 50}}));
+    REQUIRE(sameSpans(spansOf(plan, pieces.at(1)), {{0, 13}}));
+}
+
+TEST_CASE("No-speech spans are the gaps between sentences and at the clip edges", "[textedit]")
+{
+    TextFixture f;
+    f.setWords({{10, 20}, {30, 40}, {60, 70}});
+    {
+        // w2 starts a new sentence
+        Transcript t = Transcript::load(f.binModel->getClipByBinID(f.binId));
+        t.words[2].sentenceStart = true;
+        t.save(f.binModel->getClipByBinID(f.binId));
+    }
+    auto av = f.insertAV(0);
+    TextEditSession session(f.timeline, av.second);
+    REQUIRE(sameSpans(spansOf(session.planNoSpeech(2), av.second), {{0, 8}, {42, 58}, {72, 500}}));
+}
+
+TEST_CASE("TE-21 TE-22 words inside a mix are kept and reported", "[textedit]")
+{
+    TextFixture f;
+    auto av1 = f.insertAV(100);
+    REQUIRE(f.timeline->requestItemResize(av1.first, 80, true, true) == 80);
+    auto av2 = f.insertAV(180);
+    REQUIRE(f.timeline->requestItemResize(av2.first, 100, true, true) == 100);
+    REQUIRE(f.timeline->requestItemResize(av2.first, 90, false, true) == 90);
+    REQUIRE(f.timeline->requestItemResize(av1.first, 90, true, true) == 90);
+    REQUIRE(f.timeline->mixClip(av2.first));
+    const int mixStart = f.timeline->getClipPosition(av2.first);
+    // Words of av1 in source frames (av1 starts at 100 with in point 0): w2 lies inside the mix
+    f.setWords({{40, 50}, {60, 70}, {mixStart - 100 + 1, mixStart - 100 + 3}});
+    TextEditSession session(f.timeline, av1.second);
+    REQUIRE(session.visibleWords().size() == 3);
+    // TE-21 the word inside the mix alone
+    const CutPlan alone = session.planDelete({2}, 2);
+    REQUIRE(alone.spans.isEmpty());
+    REQUIRE(alone.skippedInMix == QVector<int>({2}));
+    // TE-22 three words, the last one inside the mix
+    const CutPlan three = session.planDelete({0, 1, 2}, 2);
+    REQUIRE(three.skippedInMix == QVector<int>({2}));
+    const auto spans = spansOf(three, av1.second);
+    REQUIRE(spans.size() == 1);
+    REQUIRE(spans.at(0).start == 0);
+    REQUIRE(spans.at(0).end == mixStart - 100 + 1 - 2);
+}

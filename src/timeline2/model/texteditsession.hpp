@@ -5,7 +5,10 @@
 
 #pragma once
 
+#include "silencedetector.hpp"
 #include "transcript.hpp"
+
+#include <QPair>
 
 #include <QString>
 #include <QVector>
@@ -26,6 +29,15 @@ struct VisibleWord
     int audioClipId{-1};
     bool muted{false};
     bool bleeped{false};
+};
+
+/** @brief The cuts that remove some words */
+struct CutPlan
+{
+    /** @brief Per audio piece id, the spans to cut in frames from the piece start */
+    QVector<QPair<int, QVector<FrameSpan>>> spans;
+    /** @brief Indexes into visibleWords() kept because they overlap a same-track mix */
+    QVector<int> skippedInMix;
 };
 
 /** @brief Binds the word-timed transcript of a clip to the pieces of one timeline clip, for the Speech Editor's timeline mode.
@@ -52,10 +64,20 @@ public:
     int wordAtFrame(int frame) const;
     /** @brief First timeline frame of visibleWords()[@p visibleIndex] */
     int wordStartFrame(int visibleIndex) const;
+    /** @brief The cuts that delete visibleWords()[@p visibleIndexes]: each run of deleted words is cut from the end of the previous
+     *  remaining word plus @p margin to the start of the next remaining word minus @p margin, or to the clip edge when no word
+     *  remains on that side. Words overlapping a same-track mix are kept. */
+    CutPlan planDelete(const QVector<int> &visibleIndexes, int margin) const;
+    /** @brief The cuts that remove every "No speech" span: the gaps between sentences and before the first and after the last word */
+    CutPlan planNoSpeech(int margin) const;
 
 protected:
     /** @brief The group tag stored on @p clipId, empty if none */
     static QString tagOf(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
+    /** @brief Same-track mix regions of the pieces and their partners, as [start, end) timeline frames */
+    QVector<QPair<int, int>> mixRegions() const;
+    /** @brief Spreads timeline cuts [start, end) over the audio pieces */
+    CutPlan spread(const QVector<QPair<int, int>> &cuts) const;
     std::shared_ptr<TimelineItemModel> m_timeline;
     QString m_tag;
     QString m_binId;

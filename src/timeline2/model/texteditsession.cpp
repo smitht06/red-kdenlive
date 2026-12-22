@@ -196,3 +196,113 @@ int TextEditSession::wordStartFrame(int visibleIndex) const
     const auto words = visibleWords();
     return visibleIndex >= 0 && visibleIndex < words.size() ? words.at(visibleIndex).start : -1;
 }
+
+QVector<QPair<int, int>> TextEditSession::mixRegions() const
+{
+    QVector<QPair<int, int>> regions;
+    for (int piece : audioPieces()) {
+        for (int member : {piece, m_timeline->getClipSplitPartner(piece)}) {
+            if (member < 0) {
+                continue;
+            }
+            const auto mixes = m_timeline->getTrackById_const(m_timeline->getClipTrackId(member))->getMixInfo(member);
+            if (mixes.first.firstClipId > -1) {
+                regions << qMakePair(mixes.first.secondClipInOut.first, mixes.first.firstClipInOut.second);
+            }
+            if (mixes.second.secondClipId > -1) {
+                regions << qMakePair(mixes.second.secondClipInOut.first, mixes.second.firstClipInOut.second);
+            }
+        }
+    }
+    return regions;
+}
+
+CutPlan TextEditSession::spread(const QVector<QPair<int, int>> &cuts) const
+{
+    CutPlan plan;
+    for (int piece : audioPieces()) {
+        const int start = m_timeline->getClipPosition(piece);
+        const int end = start + m_timeline->getClipPlaytime(piece);
+        QVector<FrameSpan> spans;
+        for (const auto &cut : cuts) {
+            const int from = std::max(cut.first, start);
+            const int to = std::min(cut.second, end);
+            if (to > from) {
+                spans << FrameSpan{from - start, to - start};
+            }
+        }
+        if (!spans.isEmpty()) {
+            plan.spans << qMakePair(piece, spans);
+        }
+    }
+    return plan;
+}
+
+CutPlan TextEditSession::planDelete(const QVector<int> &visibleIndexes, int margin) const
+{
+    const auto words = visibleWords();
+    const auto pieces = audioPieces();
+    if (words.isEmpty() || pieces.isEmpty()) {
+        return {};
+    }
+    const int clipStart = m_timeline->getClipPosition(pieces.first());
+    const int clipEnd = m_timeline->getClipPosition(pieces.last()) + m_timeline->getClipPlaytime(pieces.last());
+    const auto regions = mixRegions();
+    QVector<bool> deleted(words.size(), false);
+    QVector<int> skipped;
+    for (int index : visibleIndexes) {
+        if (index < 0 || index >= words.size() || deleted.at(index)) {
+            continue;
+        }
+        const auto &w = words.at(index);
+        const bool inMix = std::any_of(regions.cbegin(), regions.cend(), [&w](const QPair<int, int> &r) { return w.start < r.second && w.end > r.first; });
+        if (inMix) {
+            if (!skipped.contains(index)) {
+                skipped << index;
+            }
+        } else {
+            deleted[index] = true;
+        }
+    }
+    QVector<QPair<int, int>> cuts;
+    for (int i = 0; i < words.size(); ++i) {
+        if (!deleted.at(i)) {
+            continue;
+        }
+        int j = i;
+        while (j + 1 < words.size() && deleted.at(j + 1)) {
+            ++j;
+        }
+        const int from = i > 0 ? words.at(i - 1).end + margin : clipStart;
+        const int to = j + 1 < words.size() ? words.at(j + 1).start - margin : clipEnd;
+        if (to > from) {
+            cuts << qMakePair(from, to);
+        }
+        i = j;
+    }
+    CutPlan plan = spread(cuts);
+    std::sort(skipped.begin(), skipped.end());
+    plan.skippedInMix = skipped;
+    return plan;
+}
+
+CutPlan TextEditSession::planNoSpeech(int margin) const
+{
+    const auto words = visibleWords();
+    const auto pieces = audioPieces();
+    if (words.isEmpty() || pieces.isEmpty()) {
+        return {};
+    }
+    const int clipStart = m_timeline->getClipPosition(pieces.first());
+    const int clipEnd = m_timeline->getClipPosition(pieces.last()) + m_timeline->getClipPlaytime(pieces.last());
+    QVector<QPair<int, int>> cuts;
+    cuts << qMakePair(clipStart, words.first().start - margin);
+    for (int i = 1; i < words.size(); ++i) {
+        if (m_transcript.words.at(words.at(i).word).sentenceStart) {
+            cuts << qMakePair(words.at(i - 1).end + margin, words.at(i).start - margin);
+        }
+    }
+    cuts << qMakePair(words.last().end + margin, clipEnd);
+    cuts.erase(std::remove_if(cuts.begin(), cuts.end(), [](const QPair<int, int> &c) { return c.second <= c.first; }), cuts.end());
+    return spread(cuts);
+}
