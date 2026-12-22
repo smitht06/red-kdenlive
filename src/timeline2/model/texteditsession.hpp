@@ -1,0 +1,63 @@
+/*
+    SPDX-FileCopyrightText: 2026 Kdenlive contributors
+    SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+*/
+
+#pragma once
+
+#include "transcript.hpp"
+
+#include <QString>
+#include <QVector>
+#include <memory>
+
+class ProjectClip;
+class TimelineItemModel;
+
+/** @brief A transcript word that is still in the timeline */
+struct VisibleWord
+{
+    /** @brief Index in the transcript's words */
+    int word{-1};
+    /** @brief Timeline frames, end exclusive */
+    int start{0};
+    int end{0};
+    /** @brief The audio piece the word plays from */
+    int audioClipId{-1};
+    bool muted{false};
+    bool bleeped{false};
+};
+
+/** @brief Binds the word-timed transcript of a clip to the pieces of one timeline clip, for the Speech Editor's timeline mode.
+ *  The pieces are the timeline clips tagged with the same kdenlive:texteditgroup; cutting a clip passes the tag on. */
+class TextEditSession
+{
+public:
+    /** @brief The timeline clip property that tags the pieces of an edited clip */
+    static const char *groupProperty;
+
+    TextEditSession(std::shared_ptr<TimelineItemModel> timeline, int clipId);
+    /** @brief The clip itself when it is on an audio track, else its grouped audio partner, else -1 */
+    static int audioClipFor(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
+    /** @brief The tag shared by the clip's pieces, empty when the clip has no audio */
+    QString groupTag() const;
+    /** @brief The tagged audio pieces, in timeline order */
+    QVector<int> audioPieces() const;
+    Transcript &transcript();
+    /** @brief The bin clip whose source was transcribed */
+    std::shared_ptr<ProjectClip> binClip() const;
+    /** @brief The transcript words still in the timeline, in timeline order. A partly cut word counts while at least half of it remains */
+    QVector<VisibleWord> visibleWords() const;
+    /** @brief Index into visibleWords() of the word playing at timeline @p frame, -1 if none */
+    int wordAtFrame(int frame) const;
+    /** @brief First timeline frame of visibleWords()[@p visibleIndex] */
+    int wordStartFrame(int visibleIndex) const;
+
+protected:
+    /** @brief The group tag stored on @p clipId, empty if none */
+    static QString tagOf(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
+    std::shared_ptr<TimelineItemModel> m_timeline;
+    QString m_tag;
+    QString m_binId;
+    Transcript m_transcript;
+};

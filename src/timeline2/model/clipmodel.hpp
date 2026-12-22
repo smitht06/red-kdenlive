@@ -181,6 +181,7 @@ public:
 
     friend class TrackModel;
     friend class TimelineModel;
+    friend class TextEditSession;
     friend class TimelineItemModel;
     friend class TimelineController;
     friend struct TimelineFunctions;

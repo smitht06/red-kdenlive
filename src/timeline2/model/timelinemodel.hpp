@@ -108,6 +108,7 @@ public:
     friend class TimeRemap;
     friend struct TimelineFunctions;
     friend class SilenceRemover;
+    friend class TextEditSession;
     friend class KdenliveTests;
     friend class OtioExport;
     friend class OtioImport;

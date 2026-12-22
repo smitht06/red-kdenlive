@@ -927,7 +927,12 @@ void ClipModel::refreshProducerFromBin(int trackId, PlaylistState::ClipState sta
     // Q_ASSERT(binClip->statusReady());
     std::shared_ptr<Mlt::Producer> binProducer = binClip->getTimelineProducer(trackId, m_id, state, stream, m_speed, secondPlaylist, remapInfo);
     int length = m_producer->get_int("length");
+    // Keep the Speech Editor's piece tag across producer changes
+    const QByteArray textEditGroup(m_producer->get("kdenlive:texteditgroup"));
     m_producer = std::move(binProducer);
+    if (!textEditGroup.isEmpty()) {
+        m_producer->set("kdenlive:texteditgroup", textEditGroup.constData());
+    }
     if (m_endlessResize && m_producer->parent().get_length() < length) {
         // if endless resize is enabled, we have to carry the length over from
         // the other instance, as we might have extended it in a previous
@@ -1351,7 +1356,7 @@ void ClipModel::passTimelineProperties(const std::shared_ptr<ClipModel> &other)
     READ_LOCK();
     Mlt::Properties source(m_producer->get_properties());
     Mlt::Properties dest(other->service()->get_properties());
-    dest.pass_list(source, "kdenlive:hide_keyframes,kdenlive:activeeffect");
+    dest.pass_list(source, "kdenlive:hide_keyframes,kdenlive:activeeffect,kdenlive:texteditgroup");
 }
 
 bool ClipModel::canBeVideo() const

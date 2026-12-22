@@ -1,0 +1,198 @@
+/*
+    SPDX-FileCopyrightText: 2026 Kdenlive contributors
+    SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+*/
+
+#include "texteditsession.hpp"
+#include "bin/projectclip.h"
+#include "bin/projectitemmodel.h"
+#include "core.h"
+#include "silenceremover.hpp"
+#include "timelineitemmodel.hpp"
+#include "trackmodel.hpp"
+
+#include <QUuid>
+#include <algorithm>
+#include <cmath>
+
+const char *TextEditSession::groupProperty = "kdenlive:texteditgroup";
+
+QString TextEditSession::tagOf(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)
+{
+    if (clipId < 0 || !timeline->isClip(clipId)) {
+        return QString();
+    }
+    return QString::fromUtf8(timeline->getClipPtr(clipId)->service()->get(TextEditSession::groupProperty));
+}
+
+TextEditSession::TextEditSession(std::shared_ptr<TimelineItemModel> timeline, int clipId)
+    : m_timeline(std::move(timeline))
+{
+    const int audio = audioClipFor(m_timeline, clipId);
+    if (audio < 0) {
+        return;
+    }
+    const int partner = m_timeline->getClipSplitPartner(audio);
+    m_tag = tagOf(m_timeline, audio);
+    if (m_tag.isEmpty()) {
+        m_tag = tagOf(m_timeline, partner);
+    }
+    if (m_tag.isEmpty()) {
+        m_tag = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    }
+    for (int id : {audio, partner}) {
+        if (id > -1) {
+            m_timeline->getClipPtr(id)->service()->set(groupProperty, m_tag.toUtf8().constData());
+        }
+    }
+    m_binId = m_timeline->getClipBinId(audio);
+    m_transcript = Transcript::load(binClip());
+}
+
+int TextEditSession::audioClipFor(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)
+{
+    if (!timeline->isClip(clipId)) {
+        return -1;
+    }
+    const int trackId = timeline->getClipTrackId(clipId);
+    if (trackId > -1 && timeline->isAudioTrack(trackId)) {
+        return clipId;
+    }
+    const int partner = timeline->getClipSplitPartner(clipId);
+    if (partner > -1 && timeline->isAudioTrack(timeline->getClipTrackId(partner))) {
+        return partner;
+    }
+    return -1;
+}
+
+QString TextEditSession::groupTag() const
+{
+    return m_tag;
+}
+
+Transcript &TextEditSession::transcript()
+{
+    return m_transcript;
+}
+
+std::shared_ptr<ProjectClip> TextEditSession::binClip() const
+{
+    return m_binId.isEmpty() ? nullptr : pCore->projectItemModel()->getClipByBinID(m_binId);
+}
+
+QVector<int> TextEditSession::audioPieces() const
+{
+    QVector<int> pieces;
+    if (m_tag.isEmpty()) {
+        return pieces;
+    }
+    const QByteArray tag = m_tag.toUtf8();
+    for (const auto &entry : m_timeline->m_allClips) {
+        const int trackId = m_timeline->getClipTrackId(entry.first);
+        if (trackId < 0 || !m_timeline->isAudioTrack(trackId)) {
+            continue;
+        }
+        const char *value = entry.second->service()->get(groupProperty);
+        if (value && tag == value) {
+            pieces << entry.first;
+        }
+    }
+    std::sort(pieces.begin(), pieces.end(), [this](int a, int b) {
+        const int pa = m_timeline->getClipPosition(a);
+        const int pb = m_timeline->getClipPosition(b);
+        return pa != pb ? pa < pb : a < b;
+    });
+    return pieces;
+}
+
+QVector<VisibleWord> TextEditSession::visibleWords() const
+{
+    struct Piece
+    {
+        int id;
+        int position;
+        int playtime;
+        int first;
+        int last;
+        double speed;
+        bool reverse;
+        bool disabled;
+    };
+    QVector<Piece> pieces;
+    for (int id : audioPieces()) {
+        const auto clip = m_timeline->getClipPtr(id);
+        const auto range = SilenceRemover::sourceRange(m_timeline, id);
+        pieces << Piece{id,
+                        m_timeline->getClipPosition(id),
+                        m_timeline->getClipPlaytime(id),
+                        range.first,
+                        range.second,
+                        std::abs(clip->getSpeed()),
+                        clip->getSpeed() < 0,
+                        clip->clipState() == PlaylistState::Disabled};
+    }
+    QVector<VisibleWord> result;
+    if (pieces.isEmpty()) {
+        return result;
+    }
+    const double fps = pCore->getCurrentFps();
+    for (int i = 0; i < m_transcript.words.size(); ++i) {
+        const auto &w = m_transcript.words.at(i);
+        const double from = w.start * fps;
+        const double to = std::max(w.end * fps, from);
+        double inside = 0.;
+        int best = -1;
+        double bestShare = -1.;
+        for (int p = 0; p < pieces.size(); ++p) {
+            const Piece &piece = pieces.at(p);
+            const double share = std::min(to, double(piece.last + 1)) - std::max(from, double(piece.first));
+            const bool pointInside = to == from && from >= piece.first && from < piece.last + 1;
+            if (share > 0. || pointInside) {
+                inside += std::max(share, 0.);
+                if (share > bestShare) {
+                    bestShare = share;
+                    best = p;
+                }
+            }
+        }
+        if (best < 0 || (to > from && inside * 2. < to - from)) {
+            continue;
+        }
+        const Piece &piece = pieces.at(best);
+        const double speed = piece.speed > 0. ? piece.speed : 1.;
+        double tStart;
+        double tEnd;
+        if (piece.reverse) {
+            tStart = piece.position + (piece.last + 1 - to) / speed;
+            tEnd = piece.position + (piece.last + 1 - from) / speed;
+        } else {
+            tStart = piece.position + (from - piece.first) / speed;
+            tEnd = piece.position + (to - piece.first) / speed;
+        }
+        VisibleWord v;
+        v.word = i;
+        v.start = std::clamp(int(std::lround(tStart)), piece.position, piece.position + piece.playtime - 1);
+        v.end = std::clamp(int(std::lround(tEnd)), v.start + 1, piece.position + piece.playtime);
+        v.audioClipId = piece.id;
+        result << v;
+    }
+    std::stable_sort(result.begin(), result.end(), [](const VisibleWord &a, const VisibleWord &b) { return a.start < b.start; });
+    return result;
+}
+
+int TextEditSession::wordAtFrame(int frame) const
+{
+    const auto words = visibleWords();
+    for (int i = 0; i < words.size(); ++i) {
+        if (frame >= words.at(i).start && frame < words.at(i).end) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int TextEditSession::wordStartFrame(int visibleIndex) const
+{
+    const auto words = visibleWords();
+    return visibleIndex >= 0 && visibleIndex < words.size() ? words.at(visibleIndex).start : -1;
+}
