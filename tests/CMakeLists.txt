@@ -25,6 +25,7 @@ set(KdenliveTest_SOURCES
     hidetest.cpp
     keyframetest.cpp
     markertest.cpp
+    mltpathstest.cpp
     mixtest.cpp
     modeltest.cpp
     movetest.cpp

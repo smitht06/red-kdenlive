@@ -10,6 +10,7 @@ set(kdenlive_render_SRCS
   kdenlive_render.cpp
   renderjob.cpp
   ../src/lib/localeHandling.cpp
+  ../src/lib/mltpaths.cpp
 )
 
 ecm_qt_declare_logging_category(kdenlive_render_SRCS

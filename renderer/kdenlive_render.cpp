@@ -5,6 +5,7 @@
 */
 
 #include "../src/lib/localeHandling.h"
+#include "../src/lib/mltpaths.h"
 #include "kdenlive_renderer_debug.h"
 #include "mlt++/Mlt.h"
 #include "renderjob.h"
@@ -31,7 +32,7 @@ QString getCIMltRepositoryPath()
         QString repositoryPath = QDir::cleanPath(qgetenv(varname) + QDir::separator() + QStringLiteral("lib/mlt"));
         if (!QFile::exists(repositoryPath)) {
             qDebug() << repositoryPath << "does not exist ($" << varname << "/lib/mlt)";
-            QString repositoryPath = QDir::cleanPath(qgetenv(varname) + QDir::separator() + QStringLiteral("lib/mlt-7"));
+            repositoryPath = QDir::cleanPath(qgetenv(varname) + QDir::separator() + QStringLiteral("lib/mlt-7"));
         }
         if (!QFile::exists(repositoryPath)) {
             qDebug() << repositoryPath << "does not exist ($" << varname << "/lib/mlt-7)";
@@ -87,6 +88,16 @@ int main(int argc, char **argv)
         }
 
         QString repoPath = getCIMltRepositoryPath();
+#ifdef Q_OS_MAC
+        if (repoPath.isEmpty()) {
+            // Not inside a self-contained bundle (e.g. a KDE Craft build): MLT is under the install prefix
+            const auto fallback = MltPaths::macFallback(QCoreApplication::applicationDirPath());
+            repoPath = fallback.first;
+            if (!fallback.second.isEmpty() && !qEnvironmentVariableIsSet("MLT_DATA")) {
+                qputenv("MLT_DATA", QFile::encodeName(fallback.second));
+            }
+        }
+#endif
         if (!repoPath.isEmpty() && !qEnvironmentVariableIsSet("MLT_DATA")) {
             QString dataPath = QDir::cleanPath(repoPath + QStringLiteral("/../../share/mlt"));
             if (QFile::exists(dataPath)) {

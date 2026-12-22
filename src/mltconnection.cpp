@@ -7,6 +7,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "mltconnection.h"
 #include "core.h"
 #include "kdenlivesettings.h"
+#include "lib/mltpaths.h"
 #include "mainwindow.h"
 #include "mlt_config.h"
 #include <KLocalizedString>
@@ -15,6 +16,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QTextStream>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -78,6 +80,20 @@ MltConnection::MltConnection(const QString &mltPath)
         qputenv("MLT_AVFORMAT_HWACCEL", KdenliveSettings::hwDecoding().toUtf8());
     }
 
+    // On macOS MLT only looks inside the app bundle. A build that is not packaged as a bundle (e.g. KDE Craft) keeps MLT
+    // under the install prefix: without this MLT loads no plugins and Kdenlive crashes creating its first timeline.
+    QString repositoryPath;
+#ifdef Q_OS_MAC
+    const auto fallback = MltPaths::macFallback(qApp->applicationDirPath());
+    if (!fallback.first.isEmpty()) {
+        repositoryPath = fallback.first;
+        qDebug() << "Using MLT plugins from the install prefix:" << repositoryPath;
+        if (!fallback.second.isEmpty() && !qEnvironmentVariableIsSet("MLT_DATA")) {
+            qputenv("MLT_DATA", QFile::encodeName(fallback.second));
+        }
+    }
+#endif
+
     locateMeltAndProfilesPath(mltPath);
 
 #ifdef Q_OS_WIN
@@ -94,7 +110,7 @@ MltConnection::MltConnection(const QString &mltPath)
 
     // After initialising the MLT factory, set the locale back from user default to C
     // to ensure numbers are always serialised with . as decimal point.
-    m_repository = std::unique_ptr<Mlt::Repository>(Mlt::Factory::init());
+    m_repository = std::unique_ptr<Mlt::Repository>(Mlt::Factory::init(repositoryPath.isEmpty() ? nullptr : QFile::encodeName(repositoryPath).constData()));
 
 #ifdef Q_OS_FREEBSD
     setlocale(MLT_LC_CATEGORY, nullptr);
