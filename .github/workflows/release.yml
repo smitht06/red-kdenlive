@@ -316,3 +316,227 @@ jobs:
             echo "::error title=Settings::purging editsyn removed or changed the user's kdenliverc"
             exit 1
           }
+
+  release:
+    # Only a pushed tag publishes, and only once both packages passed their smoke tests: a
+    # run started by hand builds the DMG ad hoc and must never replace the notarized one.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v')
+    needs: [mac, linux, smoke-mac, smoke-linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-dmg
+          path: artifacts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-deb
+          path: artifacts
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: |
+            artifacts/editsyn-*
+          # Release candidates (editsyn-vX.Y.ZrcN) are marked pre-release, so the repo's
+          # "Latest" stays on the last stable version; Homebrew and apt skip them.
+          prerelease: ${{ contains(github.ref_name, 'rc') }}
+          # GPL: every release names the exact source it was built from.
+          body: |
+            Source code of this release: https://github.com/smitht06/red-kdenlive/tree/${{ github.ref_name }}
+
+            EditSyn is based on [Kdenlive](https://kdenlive.org). Each package carries the licences of EditSyn and of every library bundled with it.
+
+  apt-repo:
+    # Publish the stable .deb into the apt repository. The GPG-signed index (dists/stable)
+    # deploys to Cloudflare Pages; the .deb itself stays a GitHub *release* asset (2 GB
+    # limit), reached through a Pages _redirects rule: it exceeds Pages' 25 MB per-file
+    # limit. Users add the source once; afterwards `apt update && apt upgrade` delivers
+    # each release. After `release`, which uploads the file this job hashes: run in
+    # parallel, a re-run hashed release assets `release` was busy replacing (live hash
+    # mismatches in ChatterSyn v0.9.1). Release candidates stay on GitHub.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v') && !contains(github.ref_name, 'rc')
+    needs: [release]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Probe release asset (first hop, no -L)
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#editsyn-v}"
+          url="https://github.com/smitht06/red-kdenlive/releases/download/editsyn-v${ver}/editsyn-${ver}-linux-x86_64.deb"
+          # First hop only: github.com answers 302 for an existing asset and 404 for a
+          # missing one; the CDN blob host can serve stale 404s and rejects HEAD. Retry
+          # until it appears (or fail after ~10 min; the repo then stays on the previous
+          # index, like the tap).
+          for _ in $(seq 1 60); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' "$url")"
+            if [ "$code" = "302" ]; then
+              echo "release asset present (302)"
+              exit 0
+            fi
+            echo "asset not up yet (HTTP $code), retrying in 10s"
+            sleep 10
+          done
+          echo "FATAL: release asset never appeared at $url" >&2
+          exit 1
+
+      - name: Download remote release asset
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#editsyn-v}"
+          url="https://github.com/smitht06/red-kdenlive/releases/download/editsyn-v${ver}/editsyn-${ver}-linux-x86_64.deb"
+          mkdir -p "$RUNNER_TEMP/remote"   # mkdir before curl -o writes into it
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --retry 3 -o "$RUNNER_TEMP/remote/editsyn.deb" "$url"; then
+              break
+            fi
+            echo "download attempt $attempt failed (stale CDN 404?), retrying in 10s"
+            sleep 10
+          done
+          ls -l "$RUNNER_TEMP/remote/editsyn.deb"
+
+      - name: Assemble APT repo
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#editsyn-v}"
+          deb="$RUNNER_TEMP/remote/editsyn.deb"
+          root="$RUNNER_TEMP/aptrepo"
+          # gen_apt_index.py hashes the REMOTE release asset downloaded above, never the
+          # build artifact: rebuilds are not byte-identical, and hashing a local copy
+          # while the redirect serves the release asset publishes a Size/SHA256 that
+          # does not match what apt downloads ("Hash Sum mismatch"). Filename stays
+          # relative: apt treats it as relative to the repository base.
+          python3 packaging/release/gen_apt_index.py \
+              "$deb" "pool/main/e/editsyn/editsyn-${ver}-linux-x86_64.deb" "$root"
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          echo "$APT_SIGNING_KEY" | gpg --batch --import
+          gpg --batch --yes --detach-sign --armor \
+              -o "$root/dists/stable/Release.gpg" "$root/dists/stable/Release"
+          gpg --batch --yes --clearsign \
+              -o "$root/dists/stable/InRelease" "$root/dists/stable/Release"
+          # Public half of the signing key, at the repo root for /usr/share/keyrings.
+          gpg --batch --yes --armor --export "EditSyn APT Repository" > "$root/editsyn.gpg"
+          # Install instructions and the .deb redirect rule at the repo root.
+          cp packaging/apt/README.md "$root/README.md"
+          cp packaging/apt/_redirects "$root/_redirects"
+          echo "aptrepo=$root" >> "$GITHUB_ENV"
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # --project-name must match the Pages project, so the site lives at
+          # https://editsyn-apt.pages.dev (packaging/apt/README.md points there).
+          # --branch=main forces production: on a tag push the checkout is a detached
+          # HEAD, and wrangler would otherwise deploy a preview named after the tag.
+          command: pages deploy ${{ env.aptrepo }} --project-name=editsyn-apt --branch=main
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: apt-repo-index
+          path: ${{ env.aptrepo }}/dists
+          if-no-files-found: ignore
+
+  homebrew:
+    # Publish the stable cask into the tap smitht06/homebrew-editsyn (tapped as
+    # smitht06/editsyn), a plain git repository brew clones. The sha256 hashes the
+    # REMOTE release asset, the exact bytes brew downloads, never the build artifact:
+    # rebuilds are not byte-identical. After `release`, for the same reason as apt-repo.
+    # Release candidates stay on GitHub.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v') && !contains(github.ref_name, 'rc')
+    needs: [release]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Probe release asset (first hop, no -L)
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#editsyn-v}"
+          url="https://github.com/smitht06/red-kdenlive/releases/download/editsyn-v${ver}/editsyn-${ver}-macos-arm64.dmg"
+          for _ in $(seq 1 60); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' "$url")"
+            if [ "$code" = "302" ]; then
+              echo "release asset present (302)"
+              exit 0
+            fi
+            echo "asset not up yet (HTTP $code), retrying in 10s"
+            sleep 10
+          done
+          echo "FATAL: release asset never appeared at $url" >&2
+          exit 1
+
+      - name: Download remote release asset
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#editsyn-v}"
+          url="https://github.com/smitht06/red-kdenlive/releases/download/editsyn-v${ver}/editsyn-${ver}-macos-arm64.dmg"
+          mkdir -p "$RUNNER_TEMP/remote"   # mkdir before curl -o writes into it
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --retry 3 -o "$RUNNER_TEMP/remote/editsyn.dmg" "$url"; then
+              break
+            fi
+            echo "download attempt $attempt failed (stale CDN 404?), retrying in 10s"
+            sleep 10
+          done
+          ls -l "$RUNNER_TEMP/remote/editsyn.dmg"
+
+      - name: Hash remote release asset
+        id: sha
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#editsyn-v}"
+          sha="$(sha256sum "$RUNNER_TEMP/remote/editsyn.dmg" | awk '{print $1}')"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Generate cask
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tap"
+          python3 packaging/release/gen_cask.py \
+              "${{ steps.sha.outputs.ver }}" "${{ steps.sha.outputs.sha256 }}" "$RUNNER_TEMP/tap"
+          echo "tap=$RUNNER_TEMP/tap" >> "$GITHUB_ENV"
+          cat "$RUNNER_TEMP/tap/Casks/editsyn.rb"
+
+      - name: Set up tap deploy key
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.TAP_DEPLOY_KEY }}
+
+      - name: Push cask to tap repo
+        run: |
+          set -euo pipefail
+          clone="$RUNNER_TEMP/taprepo"
+          git clone --depth 1 git@github.com:smitht06/homebrew-editsyn.git "$clone"
+          mkdir -p "$clone/Casks"
+          cp "$RUNNER_TEMP/tap/Casks/editsyn.rb" "$clone/Casks/editsyn.rb"
+          cp "$RUNNER_TEMP/tap/README.md" "$clone/README.md"
+          git -C "$clone" add Casks/editsyn.rb README.md
+          if git -C "$clone" diff --cached --quiet; then
+            echo "tap already up to date, nothing to push"
+            exit 0
+          fi
+          git -C "$clone" -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "editsyn ${{ steps.sha.outputs.ver }}"
+          git -C "$clone" pull --rebase origin main
+          git -C "$clone" push origin main
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: homebrew-cask
+          path: ${{ env.tap }}/Casks
+          if-no-files-found: ignore

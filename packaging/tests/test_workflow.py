@@ -140,6 +140,51 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn("tests/dataset/test-mix.kdenlive", all_text(job))
             self.assertIn("-name ffprobe -type f", all_text(job))
 
+    def test_rp1_rp11_release_job(self):
+        release = self.jobs["release"]
+        self.assertEqual(sorted(release["needs"]), ["linux", "mac", "smoke-linux", "smoke-mac"])
+        self.assertTrue(only_on_tag(release))
+        self.assertEqual(release["permissions"], {"contents": "write"})
+        downloads = [s["with"]["name"] for s in release["steps"] if s.get("uses", "").startswith("actions/download-artifact@")]
+        self.assertEqual(sorted(downloads), ["linux-deb", "mac-dmg"])
+        publish = [s for s in release["steps"] if s.get("uses", "").startswith("softprops/action-gh-release@")]
+        self.assertEqual(len(publish), 1)
+        options = publish[0]["with"]
+        self.assertEqual(options["files"].split(), ["artifacts/editsyn-*"])
+        self.assertEqual(options["prerelease"], "${{ contains(github.ref_name, 'rc') }}")
+        self.assertIn("https://github.com/smitht06/red-kdenlive/tree/${{ github.ref_name }}", options["body"])
+
+    def test_rp16_rc_leaves_homebrew_and_apt(self):
+        for name in ("apt-repo", "homebrew"):
+            job = self.jobs[name]
+            condition = " ".join(str(job["if"]).split())
+            self.assertIn(TAG, condition, name)
+            self.assertIn("!contains(github.ref_name, 'rc')", condition, name)
+            self.assertNotIn("workflow_dispatch", condition, name)
+            self.assertIn("release", job["needs"], name)
+
+    def test_rp15_remote_asset_hashed(self):
+        for name, hashing in (("apt-repo", "gen_apt_index.py"), ("homebrew", "sha256sum")):
+            steps = self.jobs[name]["steps"]
+            download = [i for i, s in enumerate(steps)
+                        if "curl -fL" in run_of(s) and "releases/download/editsyn-v" in run_of(s)]
+            self.assertEqual(len(download), 1, name)
+            self.assertLess(download[0], index_of(steps, hashing), name)
+            for step in steps:  # the build artifact is never what gets hashed
+                self.assertFalse(step.get("uses", "").startswith("actions/download-artifact@"), name)
+
+    def test_publishing_targets(self):
+        apt, brew = all_text(self.jobs["apt-repo"]), all_text(self.jobs["homebrew"])
+        self.assertIn('--export "EditSyn APT Repository"', apt)
+        self.assertIn("editsyn.gpg", apt)
+        self.assertIn("packaging/apt/_redirects", apt)
+        deploy = [s for s in self.jobs["apt-repo"]["steps"] if s.get("uses", "").startswith("cloudflare/wrangler-action@")]
+        self.assertIn("--project-name=editsyn-apt --branch=main", deploy[0]["with"]["command"])
+        self.assertIn("git@github.com:smitht06/homebrew-editsyn.git", brew)
+        keys = [s for s in self.jobs["homebrew"]["steps"] if s.get("uses", "").startswith("webfactory/ssh-agent@")]
+        self.assertEqual(keys[0]["with"]["ssh-private-key"], "${{ secrets.TAP_DEPLOY_KEY }}")
+        self.assertIn("gen_cask.py", brew)
+
     def test_actions_pinned_to_full_commits(self):
         for job in self.jobs.values():
             for step in job.get("steps", []):
