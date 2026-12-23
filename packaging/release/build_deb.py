@@ -16,6 +16,7 @@ makes OUT_DIR/editsyn-VERSION-linux-x86_64.deb; DIR is licences.py's output.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,18 @@ HICOLOR_SIZES = (16, 22, 32, 48, 64, 128, 256, 512)
 def deb_path(out: Path, version: str) -> Path:
     """The release asset's name; release candidates keep the rc form (0.1.1rc1)."""
     return out / f"editsyn-{version}-linux-x86_64.deb"
+
+
+def open_to_everyone(root: Path) -> None:
+    """Folders 0755, executables 0755, other files 0644, as Debian policy has them; links are
+    left alone. AppImage extraction leaves the AppDir's folders 0700, which, installed as
+    root, would lock every other user out of /opt/editsyn."""
+    for dirpath, _, filenames in os.walk(root):
+        Path(dirpath).chmod(0o755)
+        for name in filenames:
+            path = Path(dirpath) / name
+            if not path.is_symlink():
+                path.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
 
 
 def build_staging(appdir: Path, version: str, staging: Path, licences: Path | None = None) -> None:
@@ -67,6 +80,7 @@ def build_staging(appdir: Path, version: str, staging: Path, licences: Path | No
         # /usr/share/doc/* on install (dpkg path-exclude), the link keeps Debian's place.
         shutil.copytree(licences, staging / "opt" / "editsyn" / "licences")
         (doc / "licences").symlink_to("/opt/editsyn/licences")
+    open_to_everyone(staging / "opt" / "editsyn")
 
     apps = share / "applications"
     apps.mkdir(parents=True)

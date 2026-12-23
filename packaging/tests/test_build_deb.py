@@ -86,6 +86,25 @@ class StagingTest(unittest.TestCase):
         copyright_file = staging / "usr" / "share" / "doc" / "editsyn" / "copyright"
         self.assertEqual(copyright_file.read_text(), (ROOT / "COPYING").read_text())
 
+    def test_rp8_opt_editsyn_open_to_every_user(self):
+        """AppImage extraction leaves the AppDir's folders 0700; installed as root, they locked
+        every other user out (CI run 51434471110: /usr/bin/editsyn exited 126). Folders become
+        0755, executables 0755, other files 0644; links stay links."""
+        lib = self.appdir / "usr" / "lib" / "libfoo.so.1"
+        kdenlive = self.appdir / "usr" / "bin" / "kdenlive"
+        kdenlive.chmod(0o700)
+        lib.chmod(0o600)
+        for folder in (self.appdir / "usr" / "lib", self.appdir / "usr" / "bin", self.appdir / "usr", self.appdir):
+            folder.chmod(0o700)
+        opt = self.stage() / "opt" / "editsyn"
+        for dirpath, dirnames, _ in os.walk(opt):
+            for folder in [Path(dirpath)] + [Path(dirpath) / d for d in dirnames if not (Path(dirpath) / d).is_symlink()]:
+                self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o755, folder)
+        self.assertEqual(stat.S_IMODE((opt / "usr" / "bin" / "kdenlive").stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((opt / "AppRun").stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((opt / "usr" / "lib" / "libfoo.so.1").stat().st_mode), 0o644)
+        self.assertTrue((opt / "usr" / "lib" / "libfoo.so").is_symlink())
+
     def test_rp8_depends_cover_libraries_left_to_the_system(self):
         """The libraries the bundle links but does not carry come from the Depends line: on a
         clean Ubuntu 24.04, CI run 51425302556's ldd check found libOpenGL.so.0 (Qt's OpenGL
