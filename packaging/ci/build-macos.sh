@@ -7,8 +7,9 @@
 #   packaging/ci/build-macos.sh SRC WORK
 #
 # SRC is the EditSyn checkout, WORK an empty scratch folder (about 8 GB).
-# Leaves WORK/out/EditSyn.app, signed ad hoc; packaging/release/mac_package.py
-# signs, notarizes and packs it. Never point WORK at a Craft root you use.
+# Leaves WORK/out/EditSyn.app with its licences in Contents/Resources/licences, signed
+# ad hoc; packaging/release/mac_package.py signs, notarizes and packs it. Never point
+# WORK at a Craft root you use.
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
@@ -81,4 +82,11 @@ ditto "$mnt/EditSyn.app" "$WORK/out/EditSyn.app"
 detach
 trap - EXIT
 rmdir "$mnt"
+
+# EditSyn's licence and every bundled package's (licences.py fails on an unmapped one).
+# Adding them breaks Craft's seal, so sign ad hoc again; release builds re-sign anyway.
+"$PYTHON" "$SRC/packaging/release/licences.py" "$WORK/macos-arm-clang" "$WORK/out/licences"
+rm -rf "$WORK/out/EditSyn.app/Contents/Resources/licences"
+ditto "$WORK/out/licences" "$WORK/out/EditSyn.app/Contents/Resources/licences"
+"$PYTHON" "$SRC/packaging/release/mac_package.py" adhoc "$WORK/out/EditSyn.app"
 echo "built $WORK/out/EditSyn.app from ${dmgs[0]}"

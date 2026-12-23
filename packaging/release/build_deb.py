@@ -8,11 +8,14 @@ No maintainer scripts: removing or purging the package never touches the kdenliv
 kdenlive data folders EditSyn shares with Kdenlive. Ported from red-chattersyn's
 scripts/build_deb.py. Standard library only; building the .deb needs dpkg-deb.
 
-    build_deb.py APPDIR VERSION OUT_DIR    # makes OUT_DIR/editsyn-VERSION-linux-x86_64.deb
+    build_deb.py APPDIR VERSION OUT_DIR [--licences DIR]
+
+makes OUT_DIR/editsyn-VERSION-linux-x86_64.deb; DIR is licences.py's output.
 """
 
 from __future__ import annotations
 
+import argparse
 import shutil
 import subprocess
 import sys
@@ -31,9 +34,9 @@ def deb_path(out: Path, version: str) -> Path:
     return out / f"editsyn-{version}-linux-x86_64.deb"
 
 
-def build_staging(appdir: Path, version: str, staging: Path) -> None:
-    """Assemble the dpkg-deb tree in STAGING (replaced if it exists). Pure Python, so the
-    tests run without dpkg."""
+def build_staging(appdir: Path, version: str, staging: Path, licences: Path | None = None) -> None:
+    """Assemble the dpkg-deb tree in STAGING (replaced if it exists), with licences.py's
+    output from LICENCES. Pure Python, so the tests run without dpkg."""
     if not (appdir / "AppRun").is_file():
         raise FileNotFoundError(f"{appdir / 'AppRun'} missing: extract the AppImage first")
     if staging.exists():
@@ -59,6 +62,11 @@ def build_staging(appdir: Path, version: str, staging: Path) -> None:
     doc = share / "doc" / "editsyn"
     doc.mkdir(parents=True)
     shutil.copyfile(ROOT / "COPYING", doc / "copyright")
+    if licences is not None:
+        # The files live in /opt/editsyn: Docker's Debian and Ubuntu images drop
+        # /usr/share/doc/* on install (dpkg path-exclude), the link keeps Debian's place.
+        shutil.copytree(licences, staging / "opt" / "editsyn" / "licences")
+        (doc / "licences").symlink_to("/opt/editsyn/licences")
 
     apps = share / "applications"
     apps.mkdir(parents=True)
@@ -70,26 +78,26 @@ def build_staging(appdir: Path, version: str, staging: Path) -> None:
         shutil.copyfile(ROOT / "data" / "icons" / f"{size}-apps-kdenlive.png", icons / f"{APP_ID}.png")
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, run=subprocess.run) -> int:
     """Command-line entry point; returns the exit code."""
-    args = sys.argv[1:] if argv is None else argv
-    if len(args) != 3:
-        print(__doc__.strip().splitlines()[-1].strip(), file=sys.stderr)
-        return 2
-    appdir, version, out = Path(args[0]), args[1], Path(args[2])
-    out.mkdir(parents=True, exist_ok=True)
-    staging = out / "deb-staging"
-    build_staging(appdir, version, staging)
-    deb = deb_path(out, version)
+    parser = argparse.ArgumentParser(description="Build EditSyn's .deb from the extracted AppImage.")
+    parser.add_argument("appdir", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--licences", type=Path, help="licences.py's output, shipped in /opt/editsyn/licences")
+    args = parser.parse_args(argv)
+    args.out.mkdir(parents=True, exist_ok=True)
+    staging = args.out / "deb-staging"
+    build_staging(args.appdir, args.version, staging, licences=args.licences)
+    deb = deb_path(args.out, args.version)
     if deb.exists():
         deb.unlink()
     # xz: smaller than dpkg's default for the bundled libraries, which every user downloads
     # (the apt repository redirects to the GitHub release asset).
-    ret = subprocess.run(["dpkg-deb", "--build", "--root-owner-group", "-Zxz", str(staging), str(deb)]).returncode
+    ret = run(["dpkg-deb", "--build", "--root-owner-group", "-Zxz", str(staging), str(deb)]).returncode
     if ret == 0:
         print(f"built {deb}")
     return ret
-
 
 if __name__ == "__main__":
     sys.exit(main())

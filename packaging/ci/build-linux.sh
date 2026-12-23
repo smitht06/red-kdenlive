@@ -8,7 +8,8 @@
 #   packaging/ci/build-linux.sh SRC WORK
 #
 # SRC is the EditSyn checkout, WORK an empty scratch folder. Leaves the extracted
-# AppImage in WORK/out/appdir; packaging/release/build_deb.py turns it into the .deb.
+# AppImage in WORK/out/appdir and the licences in WORK/out/licences;
+# packaging/release/build_deb.py --licences turns them into the .deb.
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
@@ -86,3 +87,6 @@ chmod +x "${images[0]}"
 (cd "$WORK/out" && "${images[0]}" --appimage-extract >/dev/null)
 mv "$WORK/out/squashfs-root" "$WORK/out/appdir"
 echo "extracted ${images[0]} to $WORK/out/appdir"
+
+# EditSyn's licence and every bundled package's (licences.py fails on an unmapped one).
+"$PYTHON" "$SRC/packaging/release/licences.py" "$WORK/linux-64-gcc" "$WORK/out/licences"

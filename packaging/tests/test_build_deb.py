@@ -3,9 +3,12 @@
 """The Linux .deb's staging tree (packaging/release/build_deb.py), built from a fake AppDir.
 dpkg-deb never runs here."""
 
+import contextlib
+import io
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -114,6 +117,39 @@ class StagingTest(unittest.TestCase):
         (staging / "stale.txt").write_text("old")
         self.stage("0.2.0")
         self.assertFalse((staging / "stale.txt").exists())
+
+    def test_rp10_licences_in_opt_and_doc(self):
+        licences = self.tmp / "licences"
+        licences.mkdir()
+        (licences / "THIRD-PARTY-NOTICES.txt").write_text("libs/mlt  7.30.0  LGPL-2.1-or-later\n")
+        (licences / "EditSyn-COPYING.txt").write_text("GPL\n")
+        staging = self.tmp / "staging"
+        build_deb.build_staging(self.appdir, "0.1.0", staging, licences=licences)
+        # in /opt/editsyn: Docker's ubuntu images drop /usr/share/doc/* on install
+        shipped = staging / "opt" / "editsyn" / "licences"
+        self.assertEqual((shipped / "THIRD-PARTY-NOTICES.txt").read_text(), "libs/mlt  7.30.0  LGPL-2.1-or-later\n")
+        self.assertTrue((shipped / "EditSyn-COPYING.txt").is_file())
+        doc = staging / "usr" / "share" / "doc" / "editsyn" / "licences"
+        self.assertTrue(doc.is_symlink())
+        self.assertEqual(os.readlink(doc), "/opt/editsyn/licences")
+
+    def test_cli_builds_the_deb_with_xz(self):
+        licences = self.tmp / "licences"
+        licences.mkdir()
+        (licences / "THIRD-PARTY-NOTICES.txt").write_text("notices\n")
+        out = self.tmp / "out"
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            self.assertTrue((Path(cmd[-2]) / "opt" / "editsyn" / "licences" / "THIRD-PARTY-NOTICES.txt").is_file())
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = build_deb.main([str(self.appdir), "0.1.0", str(out), "--licences", str(licences)], run=fake_run)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[0][:4], ["dpkg-deb", "--build", "--root-owner-group", "-Zxz"])
+        self.assertEqual(calls[0][-1], str(out / "editsyn-0.1.0-linux-x86_64.deb"))
 
     def test_missing_appdir_is_named(self):
         with self.assertRaisesRegex(FileNotFoundError, "AppRun"):
