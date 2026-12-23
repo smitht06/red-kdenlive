@@ -6,6 +6,7 @@
 #pragma once
 
 #include "timeline2/model/texteditsession.hpp"
+#include "timeline2/model/textsession.hpp"
 
 #include <QTimer>
 #include <QWidget>
@@ -30,8 +31,10 @@ public:
     explicit TimelineTextPanel(QWidget *parent = nullptr);
     ~TimelineTextPanel() override;
     /** @brief Shows @p session's clip, replacing the one shown */
-    void setSession(std::unique_ptr<TextEditSession> session);
-    TextEditSession *session();
+    void setSession(std::unique_ptr<TextSession> session);
+    TextSession *session();
+    /** @brief The row of speech track checkboxes, shown for a whole sequence only */
+    QWidget *speechTracksBox();
     QTextEdit *view();
     QSpinBox *marginBox();
     KMessageWidget *message();
@@ -76,7 +79,18 @@ private:
         int from;
         int to;
     };
-    std::unique_ptr<TextEditSession> m_session;
+    std::unique_ptr<TextSession> m_session;
+    QWidget *m_tracksBox;
+    /** @brief Audio tracks the checkbox row was built for */
+    QVector<int> m_tracksShown;
+    void updateTracksBox();
+    struct DividerRange
+    {
+        int from;
+        int to;
+        int frame;
+    };
+    QVector<DividerRange> m_dividers;
     QPushButton *m_load;
     std::weak_ptr<TimelineItemModel> m_selectionTimeline;
     QMetaObject::Connection m_selectionConnection;

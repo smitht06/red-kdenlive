@@ -133,7 +133,7 @@ TEST_CASE("TE-19 TE-20 the cut margin defaults to 2 frames and is remembered", "
     selectWord(panel, 1);
     key(panel.view(), Qt::Key_Delete);
     int total = 0;
-    for (int piece : panel.session()->audioPieces()) {
+    for (int piece : static_cast<TextEditSession *>(panel.session())->audioPieces()) {
         total += f.timeline->getClipPlaytime(piece);
     }
     REQUIRE(total == 500 - 19);

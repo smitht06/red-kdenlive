@@ -265,28 +265,45 @@ QVector<ClipDivider> SequenceTextSession::dividers() const
         d.transcribable = clip && isTranscribable(clip->clipType(), clip->hasAudio());
         return d;
     };
-    QVector<ClipDivider> result;
+    QVector<ClipDivider> runs;
     QSet<int> withWords;
     int previous = -1;
-    for (const auto &w : visibleWords()) {
+    const auto words = visibleWords();
+    for (int i = 0; i < words.size(); ++i) {
+        const auto &w = words.at(i);
         withWords.insert(w.session);
         if (w.session != previous) {
-            result << divider(w.session, m_timeline->getClipPosition(w.audioClipId));
+            ClipDivider d = divider(w.session, m_timeline->getClipPosition(w.audioClipId));
+            d.firstWord = i;
+            runs << d;
             previous = w.session;
         }
     }
+    QVector<ClipDivider> wordless;
     for (int i = 0; i < int(m_clips.size()); ++i) {
         if (withWords.contains(i)) {
             continue;
         }
         for (int piece : m_clips.at(i)->audioPieces()) {
             if (isSpeechTrack(m_timeline->getClipTrackId(piece))) {
-                result << divider(i, m_timeline->getClipPosition(piece));
+                wordless << divider(i, m_timeline->getClipPosition(piece));
                 break;
             }
         }
     }
-    std::stable_sort(result.begin(), result.end(), [](const ClipDivider &a, const ClipDivider &b) { return a.frame < b.frame; });
+    std::stable_sort(wordless.begin(), wordless.end(), [](const ClipDivider &a, const ClipDivider &b) { return a.frame < b.frame; });
+    // Runs keep the transcript's order; clips without words go where they play
+    QVector<ClipDivider> result;
+    int next = 0;
+    for (const auto &run : std::as_const(runs)) {
+        while (next < wordless.size() && wordless.at(next).frame <= run.frame) {
+            result << wordless.at(next++);
+        }
+        result << run;
+    }
+    while (next < wordless.size()) {
+        result << wordless.at(next++);
+    }
     return result;
 }
 

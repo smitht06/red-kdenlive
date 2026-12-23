@@ -43,6 +43,8 @@ struct ClipDivider
     QString name;
     /** @brief False for clips that cannot be transcribed, such as nested sequences */
     bool transcribable{true};
+    /** @brief Index into visibleWords() of the first word after the divider, -1 when the clip shows no words */
+    int firstWord{-1};
 };
 
 /** @brief What the Speech Editor's timeline mode edits: one timeline clip, or a whole sequence */
@@ -57,7 +59,7 @@ public:
     virtual const TranscriptWord &wordOf(const VisibleWord &word) const = 0;
     /** @brief The parts of the clips that were never transcribed, as [start, end) timeline frames */
     virtual QVector<QPair<int, int>> untranscribedSpans() const = 0;
-    /** @brief Clip dividers, in timeline order; none in per-clip mode */
+    /** @brief Clip dividers, in the order they appear in the transcript; none in per-clip mode */
     virtual QVector<ClipDivider> dividers() const { return {}; }
     /** @brief The per-clip sessions whose transcripts make up this one */
     virtual QVector<TextEditSession *> clipSessions() = 0;

@@ -5,12 +5,14 @@
 
 #include "timelinetextpanel.h"
 #include "kdenlivesettings.h"
+#include "timeline2/model/sequencetextsession.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
 
 #include <KColorScheme>
 #include <KLocalizedString>
 #include <KMessageWidget>
 #include <QAction>
+#include <QCheckBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -62,6 +64,15 @@ TimelineTextPanel::TimelineTextPanel(QWidget *parent)
     top->addWidget(marginLabel);
     top->addWidget(m_margin);
     layout->addLayout(top);
+
+    m_tracksBox = new QWidget(this);
+    auto *tracksRow = new QHBoxLayout(m_tracksBox);
+    tracksRow->setContentsMargins(0, 0, 0, 0);
+    tracksRow->addWidget(new QLabel(i18n("Speech tracks:"), m_tracksBox));
+    tracksRow->addStretch();
+    m_tracksBox->setToolTip(i18n("Only the words of ticked tracks are shown; untick music or sound effects"));
+    m_tracksBox->hide();
+    layout->addWidget(m_tracksBox);
 
     m_view = new QTextEdit(this);
     m_view->setReadOnly(true);
@@ -195,7 +206,7 @@ void TimelineTextPanel::updateLoadButton()
     m_load->setEnabled(timeline && TextEditSession::loadableClip(timeline, timeline->getCurrentSelection()) > -1);
 }
 
-void TimelineTextPanel::setSession(std::unique_ptr<TextEditSession> session)
+void TimelineTextPanel::setSession(std::unique_ptr<TextSession> session)
 {
     for (const auto &connection : std::as_const(m_modelConnections)) {
         disconnect(connection);
@@ -215,9 +226,46 @@ void TimelineTextPanel::setSession(std::unique_ptr<TextEditSession> session)
     refresh();
 }
 
-TextEditSession *TimelineTextPanel::session()
+TextSession *TimelineTextPanel::session()
 {
     return m_session.get();
+}
+
+QWidget *TimelineTextPanel::speechTracksBox()
+{
+    return m_tracksBox;
+}
+
+void TimelineTextPanel::updateTracksBox()
+{
+    auto *sequence = dynamic_cast<SequenceTextSession *>(m_session.get());
+    if (!sequence) {
+        m_tracksBox->hide();
+        return;
+    }
+    auto *row = static_cast<QHBoxLayout *>(m_tracksBox->layout());
+    const QVector<int> tracks = sequence->audioTracks();
+    if (tracks != m_tracksShown) {
+        qDeleteAll(m_tracksBox->findChildren<QCheckBox *>());
+        int index = 1;
+        for (int tid : tracks) {
+            auto *box = new QCheckBox(sequence->timeline()->getTrackFullName(tid), m_tracksBox);
+            box->setProperty("trackId", tid);
+            row->insertWidget(index++, box);
+            connect(box, &QCheckBox::toggled, this, [this, tid](bool on) {
+                if (auto *seq = dynamic_cast<SequenceTextSession *>(m_session.get())) {
+                    seq->setSpeechTrack(tid, on);
+                    refresh();
+                }
+            });
+        }
+        m_tracksShown = tracks;
+    }
+    for (auto *box : m_tracksBox->findChildren<QCheckBox *>()) {
+        const QSignalBlocker blocker(box);
+        box->setChecked(sequence->isSpeechTrack(box->property("trackId").toInt()));
+    }
+    m_tracksBox->show();
 }
 
 QTextEdit *TimelineTextPanel::view()
@@ -249,6 +297,11 @@ void TimelineTextPanel::refresh()
 {
     m_ranges.clear();
     m_untranscribed.clear();
+    m_dividers.clear();
+    if (auto *sequence = dynamic_cast<SequenceTextSession *>(m_session.get())) {
+        sequence->sync();
+    }
+    updateTracksBox();
     m_matches.clear();
     const int scroll = m_view->verticalScrollBar() ? m_view->verticalScrollBar()->value() : 0;
     m_view->clear();
@@ -259,7 +312,7 @@ void TimelineTextPanel::refresh()
     }
     const auto words = m_session->visibleWords();
     const auto gaps = m_session->untranscribedSpans();
-    const Transcript &transcript = m_session->transcript();
+    const auto dividers = m_session->dividers();
     if (!m_search->text().trimmed().isEmpty()) {
         m_matches = m_session->matches(m_search->text());
     }
@@ -286,8 +339,15 @@ void TimelineTextPanel::refresh()
     untranscribed.setFontUnderline(true);
     untranscribed.setToolTip(i18n("Click to transcribe this part"));
 
+    QTextCharFormat dividerFormat = note;
+    dividerFormat.setFontItalic(false);
+    dividerFormat.setFontWeight(QFont::Bold);
+    dividerFormat.setToolTip(i18n("Click to go to the start of this clip"));
+
     QTextCursor cursor(m_view->document());
     const int margin = m_margin->value();
+    int dividerIndex = 0;
+    bool afterDivider = false;
     int gapIndex = 0;
     bool firstBlock = true;
     const auto newBlock = [&]() {
@@ -312,11 +372,24 @@ void TimelineTextPanel::refresh()
             cursor.insertText(i18n("No speech"), note);
         }
     };
+    const auto insertDivider = [&](const ClipDivider &d) {
+        newBlock();
+        const int from = cursor.position();
+        cursor.insertText(d.transcribable ? d.name : i18n("%1 – cannot be transcribed", d.name), dividerFormat);
+        m_dividers << DividerRange{from, cursor.position(), d.frame};
+        afterDivider = true;
+    };
     int previousEnd = -1;
     for (int i = 0; i < words.size(); ++i) {
         const VisibleWord &v = words.at(i);
         insertGapsBefore(v.start);
-        const bool sentence = transcript.words.at(v.word).sentenceStart || i == 0;
+        while (dividerIndex < dividers.size() &&
+               (dividers.at(dividerIndex).firstWord == i || (dividers.at(dividerIndex).firstWord < 0 && dividers.at(dividerIndex).frame <= v.start))) {
+            insertDivider(dividers.at(dividerIndex++));
+            previousEnd = -1;
+        }
+        const bool sentence = m_session->wordOf(v).sentenceStart || i == 0 || afterDivider;
+        afterDivider = false;
         if (sentence) {
             if (previousEnd >= 0) {
                 noSpeech(previousEnd, v.start);
@@ -328,16 +401,19 @@ void TimelineTextPanel::refresh()
             format = bleeped;
         } else if (v.muted) {
             format = muted;
-        } else if (Transcript::isFiller(transcript.words.at(v.word).text)) {
+        } else if (Transcript::isFiller(m_session->wordOf(v).text)) {
             format = filler;
         }
         const int from = cursor.position();
-        cursor.insertText(transcript.words.at(v.word).text, format);
+        cursor.insertText(m_session->wordOf(v).text, format);
         m_ranges << WordRange{from, cursor.position()};
         cursor.insertText(QStringLiteral(" "), plain);
         previousEnd = v.end;
     }
     insertGapsBefore(std::numeric_limits<int>::max());
+    while (dividerIndex < dividers.size()) {
+        insertDivider(dividers.at(dividerIndex++));
+    }
     if (m_view->verticalScrollBar()) {
         m_view->verticalScrollBar()->setValue(scroll);
     }
@@ -659,6 +735,12 @@ bool TimelineTextPanel::eventFilter(QObject *watched, QEvent *event)
             const QPoint pos = mouse->position().toPoint();
             if (mouse->button() == Qt::LeftButton && (pos - m_pressPos).manhattanLength() < 4) {
                 const int docPos = m_view->cursorForPosition(pos).position();
+                for (const auto &range : std::as_const(m_dividers)) {
+                    if (docPos >= range.from && docPos <= range.to) {
+                        Q_EMIT seekRequested(range.frame);
+                        return false;
+                    }
+                }
                 for (const auto &range : std::as_const(m_untranscribed)) {
                     if (docPos >= range.from && docPos <= range.to) {
                         Q_EMIT transcribeRequested();

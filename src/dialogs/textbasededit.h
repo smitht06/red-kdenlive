@@ -18,6 +18,7 @@ class SpeechToText;
 class ProjectClip;
 class TimelineItemModel;
 class TimelineTextPanel;
+class TextEditSession;
 
 /**
  * @class VideoTextEdit: Video speech text editor
@@ -225,6 +226,8 @@ private:
     void transcribeNextRange();
     /** @brief Stops the running transcription without running its finished handler */
     void stopTimelineJob();
+    /** @brief The first clip of the shown session (the shown clip in per-clip mode) */
+    TextEditSession *firstClipSession();
     void applyFontSize();
     void enableEditActions(bool enable, bool enableStart = true);
     void buildWhisperModelsList(const QStringList whisperModels);

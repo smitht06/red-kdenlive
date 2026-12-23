@@ -1890,7 +1890,7 @@ void TextBasedEdit::closeTimelineSession()
 
 void TextBasedEdit::timelineClosed(TimelineItemModel *timeline)
 {
-    TextEditSession *session = m_timelinePanel ? m_timelinePanel->session() : nullptr;
+    TextSession *session = m_timelinePanel ? m_timelinePanel->session() : nullptr;
     if (timeline && session && session->timeline().get() == timeline) {
         closeTimelineSession();
     }
@@ -1921,9 +1921,15 @@ void TextBasedEdit::openTimelineClip(const std::shared_ptr<TimelineItemModel> &t
     transcribeTimelineClip();
 }
 
+TextEditSession *TextBasedEdit::firstClipSession()
+{
+    TextSession *shown = m_timelinePanel ? m_timelinePanel->session() : nullptr;
+    return shown && !shown->clipSessions().isEmpty() ? shown->clipSessions().constFirst() : nullptr;
+}
+
 void TextBasedEdit::transcribeTimelineClip()
 {
-    TextEditSession *session = m_timelinePanel->session();
+    TextEditSession *session = firstClipSession();
     if (!session || (m_timelineJob && m_timelineJob->state() != QProcess::NotRunning)) {
         return;
     }
@@ -1963,7 +1969,7 @@ void TextBasedEdit::transcribeTimelineClip()
 
 void TextBasedEdit::transcribeNextRange()
 {
-    TextEditSession *session = m_timelinePanel->session();
+    TextEditSession *session = firstClipSession();
     if (!session || m_timelineQueue.isEmpty() || !m_timelineStt) {
         return;
     }
@@ -2000,7 +2006,7 @@ void TextBasedEdit::transcribeNextRange()
     connect(m_timelineJob.get(), &QProcess::readyReadStandardOutput, this, [this]() { m_timelineOutput.append(m_timelineJob->readAllStandardOutput()); });
     connect(m_timelineJob.get(), &QProcess::finished, this, [this, session, range, fps, engine](int code, QProcess::ExitStatus status) {
         m_timelineWav.remove();
-        TextEditSession *current = m_timelinePanel->session();
+        TextEditSession *current = firstClipSession();
         if (!current || current != session) {
             // Another clip is shown now: these words are not its words
             m_timelineQueue.clear();
