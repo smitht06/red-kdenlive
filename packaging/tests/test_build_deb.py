@@ -86,6 +86,16 @@ class StagingTest(unittest.TestCase):
         copyright_file = staging / "usr" / "share" / "doc" / "editsyn" / "copyright"
         self.assertEqual(copyright_file.read_text(), (ROOT / "COPYING").read_text())
 
+    def test_rp8_depends_cover_libraries_left_to_the_system(self):
+        """The libraries the bundle links but does not carry come from the Depends line: on a
+        clean Ubuntu 24.04, CI run 51425302556's ldd check found libOpenGL.so.0 (Qt's OpenGL
+        users) and libXcursor.so.1 (KDE's cursor thumbnailer) missing."""
+        control = (self.stage() / "DEBIAN" / "control").read_text()
+        depends = re.search(r"^Depends: (.*)$", control, re.M).group(1)
+        names = {alt.split()[0] for item in depends.split(",") for alt in item.split("|")}
+        for package in ("libopengl0", "libxcursor1"):
+            self.assertIn(package, names)
+
     def test_rp7_no_file_a_distro_kdenlive_owns(self):
         staging = self.stage()
         allowed_files = {

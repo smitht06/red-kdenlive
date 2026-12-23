@@ -5,7 +5,7 @@ Section: video
 Priority: optional
 Maintainer: RedCyberDragon <51099384+smitht06@users.noreply.github.com>
 Homepage: https://github.com/smitht06/red-kdenlive
-Depends: libc6 (>= 2.34), libgl1, libegl1, libx11-6, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libasound2 | libasound2t64, libdbus-1-3
+Depends: libc6 (>= 2.34), libgl1, libegl1, libopengl0, libx11-6, libxcursor1, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libasound2 | libasound2t64, libdbus-1-3
 Description: Video editor based on Kdenlive
  EditSyn is a video editor built on Kdenlive, with text-based editing and
  silence removal. It installs a self-contained build (Qt, KDE Frameworks
