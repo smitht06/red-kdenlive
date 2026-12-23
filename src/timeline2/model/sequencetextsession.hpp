@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "definitions.h"
 #include "editlog.hpp"
 #include "textsession.hpp"
 
@@ -35,6 +36,9 @@ class SequenceTextSession : public TextSession
 public:
     /** @brief The audio track property that stores the speech tick: "1" ticked, "0" unticked, absent = never seen */
     static const char *speechProperty;
+
+    /** @brief True for a clip made from a media file with audio: nested sequences and playlists cannot be transcribed */
+    static bool isTranscribable(ClipType::ProducerType type, bool hasAudio);
 
     explicit SequenceTextSession(std::shared_ptr<TimelineItemModel> timeline);
     ~SequenceTextSession() override;

@@ -160,3 +160,101 @@ TEST_CASE("SQ-6 the ticks are stored on the tracks and read back by a new sessio
     CHECK(again.isSpeechTrack(f.audioTracks.at(0)));
     CHECK_FALSE(again.isSpeechTrack(f.audioTracks.at(1)));
 }
+
+TEST_CASE("SQ-7 clips read in timeline order, each after a divider with its name", "[sequencetext]")
+{
+    SequenceFixture f;
+    const QString hello = f.clipSaying({QStringLiteral("hello")});
+    const QString world = f.clipSaying({QStringLiteral("world")});
+    f.insertAudio(world, f.audioTracks.at(0), 600);
+    f.insertAudio(hello, f.audioTracks.at(0), 0);
+    SequenceTextSession s(f.timeline);
+    CHECK(texts(s) == QStringList({QStringLiteral("hello"), QStringLiteral("world")}));
+    const auto dividers = s.dividers();
+    REQUIRE(dividers.size() == 2);
+    CHECK(dividers.at(0).frame == 0);
+    CHECK(dividers.at(0).name == f.binModel->getClipByBinID(hello)->clipName());
+    CHECK(dividers.at(1).frame == 600);
+    CHECK(dividers.at(1).name == f.binModel->getClipByBinID(world)->clipName());
+    CHECK(dividers.at(0).transcribable);
+}
+
+TEST_CASE("SQ-9 words of two tracks merge by start time", "[sequencetext]")
+{
+    SequenceFixture f;
+    const QString a = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    f.setWords(a, {QStringLiteral("one"), QStringLiteral("three")}, {{25, 35}, {75, 85}});
+    const QString b = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    f.setWords(b, {QStringLiteral("two")}, {{50, 60}});
+    f.insertAudio(a, f.audioTracks.at(0), 0);
+    f.insertAudio(b, f.audioTracks.at(1), 0);
+    SequenceTextSession s(f.timeline);
+    CHECK(texts(s) == QStringList({QStringLiteral("one"), QStringLiteral("two"), QStringLiteral("three")}));
+}
+
+TEST_CASE("SQ-10 a clip with a saved transcript needs no transcription", "[sequencetext]")
+{
+    SequenceFixture f;
+    f.insertAudio(f.clipSaying({QStringLiteral("saved")}), f.audioTracks.at(0), 0);
+    SequenceTextSession s(f.timeline);
+    REQUIRE(s.clipSessions().size() == 1);
+    CHECK(s.clipSessions().first()->sourceMissingRanges().isEmpty());
+    CHECK(texts(s) == QStringList{QStringLiteral("saved")});
+}
+
+TEST_CASE("SQ-11 a clip deleted in the timeline leaves the transcript until undo", "[sequencetext]")
+{
+    SequenceFixture f;
+    f.insertAudio(f.clipSaying({QStringLiteral("stay")}), f.audioTracks.at(0), 0);
+    const int gone = f.insertAudio(f.clipSaying({QStringLiteral("gone")}), f.audioTracks.at(0), 600);
+    SequenceTextSession s(f.timeline);
+    REQUIRE(f.timeline->requestItemDeletion(gone));
+    CHECK(texts(s) == QStringList{QStringLiteral("stay")});
+    CHECK(s.dividers().size() == 1);
+    f.undoStack->undo();
+    CHECK(texts(s) == QStringList({QStringLiteral("stay"), QStringLiteral("gone")}));
+    CHECK(s.dividers().size() == 2);
+}
+
+TEST_CASE("SQ-31 only media clips with audio can be transcribed", "[sequencetext]")
+{
+    CHECK(SequenceTextSession::isTranscribable(ClipType::AV, true));
+    CHECK(SequenceTextSession::isTranscribable(ClipType::Audio, true));
+    CHECK_FALSE(SequenceTextSession::isTranscribable(ClipType::Timeline, true));
+    CHECK_FALSE(SequenceTextSession::isTranscribable(ClipType::Playlist, true));
+    CHECK_FALSE(SequenceTextSession::isTranscribable(ClipType::AV, false));
+}
+
+TEST_CASE("A split clip with pieces on two speech tracks is one clip session", "[sequencetext]")
+{
+    SequenceFixture f;
+    const QString bin = f.clipSaying({QStringLiteral("first"), QStringLiteral("second")});
+    const int clip = f.insertAudio(bin, f.audioTracks.at(0), 0);
+    TextEditSession tagger(f.timeline, clip);
+    REQUIRE(TimelineFunctions::requestClipCut(f.timeline, clip, 40));
+    const int right = f.timeline->getClipByPosition(f.audioTracks.at(0), 45);
+    REQUIRE(right > -1);
+    REQUIRE(f.timeline->requestClipMove(right, f.audioTracks.at(1), 40));
+    SequenceTextSession s(f.timeline);
+    CHECK(s.clipSessions().size() == 1);
+    CHECK(texts(s) == QStringList({QStringLiteral("first"), QStringLiteral("second")}));
+}
+
+TEST_CASE("Bleep clips give no words, no divider and no speech track", "[sequencetext]")
+{
+    SequenceFixture f;
+    const int clip = f.insertAudio(f.clipSaying({QStringLiteral("darn")}), f.audioTracks.at(0), 0);
+    {
+        TextEditSession single(f.timeline, clip);
+        QString message;
+        REQUIRE(single.bleepWords({0}, message) == TextEditResult::Done);
+    }
+    SequenceTextSession s(f.timeline);
+    CHECK(s.clipSessions().size() == 1);
+    CHECK(s.dividers().size() == 1);
+    for (int tid : s.audioTracks()) {
+        if (tid != f.audioTracks.at(0)) {
+            CHECK_FALSE(s.isSpeechTrack(tid));
+        }
+    }
+}

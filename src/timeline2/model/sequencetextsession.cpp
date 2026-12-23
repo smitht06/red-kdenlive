@@ -4,6 +4,7 @@
 */
 
 #include "sequencetextsession.hpp"
+#include "bin/projectclip.h"
 #include "clipmodel.hpp"
 #include "texteditsession.hpp"
 #include "timelineitemmodel.hpp"
@@ -21,6 +22,11 @@ SequenceTextSession::SequenceTextSession(std::shared_ptr<TimelineItemModel> time
 }
 
 SequenceTextSession::~SequenceTextSession() = default;
+
+bool SequenceTextSession::isTranscribable(ClipType::ProducerType type, bool hasAudio)
+{
+    return hasAudio && type != ClipType::Playlist && type != ClipType::Timeline;
+}
 
 std::shared_ptr<TimelineItemModel> SequenceTextSession::timeline() const
 {
@@ -166,7 +172,37 @@ QVector<QPair<int, int>> SequenceTextSession::untranscribedSpans() const
 
 QVector<ClipDivider> SequenceTextSession::dividers() const
 {
-    return {};
+    const auto divider = [this](int session, int frame) {
+        ClipDivider d;
+        d.frame = frame;
+        const auto clip = m_clips.at(session)->binClip();
+        d.name = clip ? clip->clipName() : QString();
+        d.transcribable = clip && isTranscribable(clip->clipType(), clip->hasAudio());
+        return d;
+    };
+    QVector<ClipDivider> result;
+    QSet<int> withWords;
+    int previous = -1;
+    for (const auto &w : visibleWords()) {
+        withWords.insert(w.session);
+        if (w.session != previous) {
+            result << divider(w.session, m_timeline->getClipPosition(w.audioClipId));
+            previous = w.session;
+        }
+    }
+    for (int i = 0; i < int(m_clips.size()); ++i) {
+        if (withWords.contains(i)) {
+            continue;
+        }
+        for (int piece : m_clips.at(i)->audioPieces()) {
+            if (isSpeechTrack(m_timeline->getClipTrackId(piece))) {
+                result << divider(i, m_timeline->getClipPosition(piece));
+                break;
+            }
+        }
+    }
+    std::stable_sort(result.begin(), result.end(), [](const ClipDivider &a, const ClipDivider &b) { return a.frame < b.frame; });
+    return result;
 }
 
 QVector<int> SequenceTextSession::matches(const QString &query) const
