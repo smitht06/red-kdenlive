@@ -28,3 +28,6 @@ kde-ci-reports/*
 .grillspec/
 openspec/
 AGENTS.md
+
+# Python test runs of packaging/
+__pycache__/
