@@ -8,6 +8,7 @@
 #include "editlog.hpp"
 #include "silencedetector.hpp"
 #include "silenceremover.hpp"
+#include "textsession.hpp"
 #include "transcript.hpp"
 
 #include <QMap>
@@ -24,24 +25,6 @@ class ProjectClip;
 class QAction;
 class TimelineItemModel;
 
-/** @brief A transcript word that is still in the timeline */
-struct VisibleWord
-{
-    /** @brief Index in the transcript's words */
-    int word{-1};
-    /** @brief Timeline frames, end exclusive */
-    int start{0};
-    int end{0};
-    /** @brief The audio piece the word plays from */
-    int audioClipId{-1};
-    /** @brief The word's timeline span in every piece it plays from, end exclusive */
-    QVector<QPair<int, int>> spans;
-    bool muted{false};
-    bool bleeped{false};
-};
-
-enum class TextEditResult { Done, Nothing, SkippedMix, Refused };
-
 /** @brief The cuts that remove some words */
 struct CutPlan
 {
@@ -53,7 +36,7 @@ struct CutPlan
 
 /** @brief Binds the word-timed transcript of a clip to the pieces of one timeline clip, for the Speech Editor's timeline mode.
  *  The pieces are the timeline clips tagged with the same kdenlive:texteditgroup; cutting a clip passes the tag on. */
-class TextEditSession
+class TextEditSession : public TextSession
 {
 public:
     /** @brief The timeline clip property that tags the pieces of an edited clip */
@@ -73,19 +56,18 @@ public:
     /** @brief The tagged audio pieces, in timeline order */
     QVector<int> audioPieces() const;
     Transcript &transcript();
-    std::shared_ptr<TimelineItemModel> timeline() const;
+    std::shared_ptr<TimelineItemModel> timeline() const override;
+    const TranscriptWord &wordOf(const VisibleWord &word) const override;
+    /** @brief This session alone */
+    QVector<TextEditSession *> clipSessions() override;
     /** @brief Source frame ranges used by the pieces that were never transcribed */
     QVector<QPair<int, int>> sourceMissingRanges() const;
     /** @brief The parts of the pieces that were never transcribed, as [start, end) timeline frames */
-    QVector<QPair<int, int>> untranscribedSpans() const;
+    QVector<QPair<int, int>> untranscribedSpans() const override;
     /** @brief The bin clip whose source was transcribed */
     std::shared_ptr<ProjectClip> binClip() const;
     /** @brief The transcript words still in the timeline, in timeline order. A partly cut word counts while at least half of it remains */
-    QVector<VisibleWord> visibleWords() const;
-    /** @brief Index into visibleWords() of the word playing at timeline @p frame, -1 if none */
-    int wordAtFrame(int frame) const;
-    /** @brief First timeline frame of visibleWords()[@p visibleIndex] */
-    int wordStartFrame(int visibleIndex) const;
+    QVector<VisibleWord> visibleWords() const override;
     /** @brief The cuts that delete visibleWords()[@p visibleIndexes]: each run of deleted words is cut from the end of the previous
      *  remaining word plus @p margin to the start of the next remaining word minus @p margin, or to the clip edge when no word
      *  remains on that side. Words overlapping a same-track mix are kept. */
@@ -95,27 +77,37 @@ public:
 
     /** @brief Ripple-deletes visibleWords()[@p visibleIndexes] from the clip and its partner as one undo entry named @p undoText.
      *  Returns Refused, with @p message saying why, when a piece cannot be edited; nothing is changed then. */
-    TextEditResult deleteWords(const QVector<int> &visibleIndexes, int margin, const QString &undoText, QString &message);
+    TextEditResult deleteWords(const QVector<int> &visibleIndexes, int margin, const QString &undoText, QString &message) override;
     /** @brief Ripple-deletes every filler word, as one undo entry "Remove filler words" */
-    TextEditResult removeFillers(int margin, QString &message);
+    TextEditResult removeFillers(int margin, QString &message) override;
     /** @brief Ripple-deletes every match of @p query, as one undo entry "Delete all matches" */
-    TextEditResult deleteMatches(const QString &query, int margin, QString &message);
+    TextEditResult deleteMatches(const QString &query, int margin, QString &message) override;
     /** @brief Ripple-deletes every "No speech" span, as one undo entry "Remove silence" */
-    TextEditResult removeNoSpeech(int margin, QString &message);
+    TextEditResult removeNoSpeech(int margin, QString &message) override;
+    /** @brief The "No speech" spans planNoSpeech() cuts, as [start, end) timeline frames */
+    QVector<QPair<int, int>> noSpeechSpans(int margin) const;
+    /** @brief The [start, end) timeline frames of each audio piece, in timeline order */
+    QVector<QPair<int, int>> pieceSpans() const;
     /** @brief Silences visibleWords()[@p visibleIndexes]: the clip and its partner are cut at each word's edges and the word's audio
      *  piece is disabled, as one undo entry "Mute words". Words overlapping a same-track mix are skipped. */
-    TextEditResult muteWords(const QVector<int> &visibleIndexes, QString &message);
+    TextEditResult muteWords(const QVector<int> &visibleIndexes, QString &message) override;
+    /** @brief Does what muteWords() does, recording the edits in @p log instead of pushing an undo entry.
+     *  On Refused its own edits are already undone. */
+    TextEditResult muteWordsInto(const QVector<int> &visibleIndexes, EditLog &log, QString &message);
     /** @brief Mutes every match of @p query */
-    TextEditResult muteMatches(const QString &query, QString &message);
+    TextEditResult muteMatches(const QString &query, QString &message) override;
     /** @brief Mutes visibleWords()[@p visibleIndexes] and puts a bleep clip under each on a free audio track (a new one when none is
      *  free), as one undo entry "Bleep words" */
-    TextEditResult bleepWords(const QVector<int> &visibleIndexes, QString &message);
+    TextEditResult bleepWords(const QVector<int> &visibleIndexes, QString &message) override;
+    /** @brief Does what bleepWords() does, recording the edits in @p log instead of pushing an undo entry.
+     *  On Refused its own edits are already undone. */
+    TextEditResult bleepWordsInto(const QVector<int> &visibleIndexes, EditLog &log, QString &message);
     /** @brief The bleep clips of this clip that are in the timeline, in timeline order */
     QVector<int> bleepClips() const;
     /** @brief Bleeps every match of @p query */
-    TextEditResult bleepMatches(const QString &query, QString &message);
+    TextEditResult bleepMatches(const QString &query, QString &message) override;
     /** @brief Indexes into visibleWords() of every match of @p query */
-    QVector<int> matches(const QString &query) const;
+    QVector<int> matches(const QString &query) const override;
 
 protected:
     /** @brief The group tag stored on @p clipId, empty if none */

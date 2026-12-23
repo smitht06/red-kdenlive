@@ -86,6 +86,26 @@ Transcript &TextEditSession::transcript()
     return m_transcript;
 }
 
+const TranscriptWord &TextEditSession::wordOf(const VisibleWord &word) const
+{
+    return m_transcript.words.at(word.word);
+}
+
+QVector<TextEditSession *> TextEditSession::clipSessions()
+{
+    return {this};
+}
+
+QVector<QPair<int, int>> TextEditSession::pieceSpans() const
+{
+    QVector<QPair<int, int>> spans;
+    for (int piece : audioPieces()) {
+        const int start = m_timeline->getClipPosition(piece);
+        spans << qMakePair(start, start + m_timeline->getClipPlaytime(piece));
+    }
+    return spans;
+}
+
 std::shared_ptr<ProjectClip> TextEditSession::binClip() const
 {
     return m_binId.isEmpty() ? nullptr : pCore->projectItemModel()->getClipByBinID(m_binId);
@@ -223,7 +243,7 @@ QVector<VisibleWord> TextEditSession::visibleWords() const
     return result;
 }
 
-int TextEditSession::wordAtFrame(int frame) const
+int TextSession::wordAtFrame(int frame) const
 {
     const auto words = visibleWords();
     for (int i = 0; i < words.size(); ++i) {
@@ -234,7 +254,7 @@ int TextEditSession::wordAtFrame(int frame) const
     return -1;
 }
 
-int TextEditSession::wordStartFrame(int visibleIndex) const
+int TextSession::wordStartFrame(int visibleIndex) const
 {
     const auto words = visibleWords();
     return visibleIndex >= 0 && visibleIndex < words.size() ? words.at(visibleIndex).start : -1;
@@ -320,6 +340,11 @@ CutPlan TextEditSession::planDelete(const QVector<int> &visibleIndexes, int marg
 
 CutPlan TextEditSession::planNoSpeech(int margin) const
 {
+    return spread(noSpeechSpans(margin));
+}
+
+QVector<QPair<int, int>> TextEditSession::noSpeechSpans(int margin) const
+{
     const auto words = visibleWords();
     const auto pieces = audioPieces();
     if (words.isEmpty() || pieces.isEmpty()) {
@@ -336,7 +361,7 @@ CutPlan TextEditSession::planNoSpeech(int margin) const
     }
     cuts << qMakePair(words.last().end + margin, clipEnd);
     cuts.erase(std::remove_if(cuts.begin(), cuts.end(), [](const QPair<int, int> &c) { return c.second <= c.first; }), cuts.end());
-    return spread(cuts);
+    return cuts;
 }
 
 TextEditResult TextEditSession::applyPlan(const CutPlan &plan, const QString &undoText, QString &message)
@@ -537,6 +562,16 @@ bool TextEditSession::muteInto(const QVector<VisibleWord> &targets, EditLog &log
 
 TextEditResult TextEditSession::muteWords(const QVector<int> &visibleIndexes, QString &message)
 {
+    EditLog log;
+    const TextEditResult result = muteWordsInto(visibleIndexes, log, message);
+    if ((result == TextEditResult::Done || result == TextEditResult::SkippedMix) && !log.isEmpty()) {
+        pCore->pushUndo(log.undo(), log.redo(), i18n("Mute words"));
+    }
+    return result;
+}
+
+TextEditResult TextEditSession::muteWordsInto(const QVector<int> &visibleIndexes, EditLog &log, QString &message)
+{
     const auto words = visibleWords();
     const QVector<int> skipped = wordsInMix(words, visibleIndexes);
     QVector<VisibleWord> targets;
@@ -553,12 +588,16 @@ TextEditResult TextEditSession::muteWords(const QVector<int> &visibleIndexes, QS
         }
         return TextEditResult::Nothing;
     }
-    EditLog log;
-    if (!muteInto(targets, log, message)) {
-        log.undo()();
+    EditLog own;
+    if (!muteInto(targets, own, message)) {
+        own.undo()();
         return TextEditResult::Refused;
     }
-    pCore->pushUndo(log.undo(), log.redo(), i18n("Mute words"));
+    log.record([&own](Fun &undo, Fun &redo) {
+        undo = own.undo();
+        redo = own.redo();
+        return true;
+    });
     if (!skipped.isEmpty()) {
         message = mixMessage;
         return TextEditResult::SkippedMix;
@@ -577,6 +616,16 @@ QString TextEditSession::bleepKey(int word) const
 }
 
 TextEditResult TextEditSession::bleepWords(const QVector<int> &visibleIndexes, QString &message)
+{
+    EditLog log;
+    const TextEditResult result = bleepWordsInto(visibleIndexes, log, message);
+    if ((result == TextEditResult::Done || result == TextEditResult::SkippedMix) && !log.isEmpty()) {
+        pCore->pushUndo(log.undo(), log.redo(), i18n("Bleep words"));
+    }
+    return result;
+}
+
+TextEditResult TextEditSession::bleepWordsInto(const QVector<int> &visibleIndexes, EditLog &outLog, QString &message)
 {
     const auto words = visibleWords();
     const QVector<int> skipped = wordsInMix(words, visibleIndexes);
@@ -662,7 +711,11 @@ TextEditResult TextEditSession::bleepWords(const QVector<int> &visibleIndexes, Q
         message = i18n("The bleep could not be added.");
         return TextEditResult::Refused;
     }
-    pCore->pushUndo(log.undo(), log.redo(), i18n("Bleep words"));
+    outLog.record([&log](Fun &undo, Fun &redo) {
+        undo = log.undo();
+        redo = log.redo();
+        return true;
+    });
     if (!skipped.isEmpty()) {
         message = mixMessage;
         return TextEditResult::SkippedMix;
