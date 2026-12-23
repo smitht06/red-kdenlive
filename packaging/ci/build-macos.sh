@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Build EditSyn.app on Apple Silicon the way KDE's CI builds Kdenlive: KDE Craft
+# with KDE's prebuilt cache, driven by CraftMaster and KDE's craft-ci config
+# (gitlab-templates/blocks/macos-base.yml), building this checkout through the
+# editsyn/editsyn blueprint.
+#
+#   packaging/ci/build-macos.sh SRC WORK
+#
+# SRC is the EditSyn checkout, WORK an empty scratch folder (about 8 GB).
+# Leaves WORK/out/EditSyn.app, signed ad hoc; packaging/release/mac_package.py
+# signs, notarizes and packs it. Never point WORK at a Craft root you use.
+set -euo pipefail
+
+if [ $# -ne 2 ]; then
+    echo "usage: $0 SRC WORK" >&2
+    exit 2
+fi
+SRC=$(cd "$1" && pwd -P)
+mkdir -p "$2"
+WORK=$(cd "$2" && pwd -P)
+PYTHON=${PYTHON:-python3}
+
+# KDE's tips on 2026-12-23. Move both together, after a local or CI build passes.
+CRAFTMASTER_URL=https://invent.kde.org/packaging/craftmaster.git
+CRAFTMASTER_REV=8a19d8fcab223b8b27126d98a46ed824b5948665
+CRAFT_CI_URL=https://invent.kde.org/sysadmin/craft-ci.git
+CRAFT_CI_REV=a917c0dfcb9870a07156a9b01a8b40c7a02ce622
+
+export LANG=en_US.UTF-8
+
+clone_pinned() { # URL DIR REV
+    if [ ! -d "$2/.git" ]; then
+        git clone --quiet "$1" "$2"
+    fi
+    git -C "$2" fetch --quiet origin
+    git -C "$2" checkout --quiet --detach "$3"
+}
+clone_pinned "$CRAFTMASTER_URL" "$WORK/craftmaster" "$CRAFTMASTER_REV"
+clone_pinned "$CRAFT_CI_URL" "$WORK/craft-ci" "$CRAFT_CI_REV"
+
+# CraftMaster puts the Craft root in WORK/macos-arm-clang (Root defaults to the
+# folder that holds craftmaster/). --targets: KDE writes --target, which only
+# works through argparse's prefix matching.
+craftmaster() {
+    "$PYTHON" "$WORK/craftmaster/CraftMaster.py" \
+        --config "$WORK/craft-ci/qt6/CraftConfig.ini" \
+        --config-override "$SRC/packaging/craft/editsyn.ini" \
+        --variables "EditSynSrc=$SRC" \
+        --targets macos-arm-clang "$@"
+}
+
+# Set up craft settings and blueprint settings
+craftmaster --setup
+# Get Craft itself ready
+craftmaster -c -i --options virtual.ignored=True --update craft
+# Install all of our dependencies
+craftmaster -c --install-deps editsyn
+# Build the actual application
+craftmaster -c --no-cache --options "editsyn.srcDir=$SRC" editsyn
+# Package it up!
+craftmaster -c --package --options "editsyn.srcDir=$SRC" editsyn
+
+packageDir=$(craftmaster -c -q --get "packageDestinationDir()" virtual/base | tail -n 1)
+dmgs=()
+for f in "$packageDir"/*.dmg; do
+    [ -e "$f" ] && dmgs+=("$f")
+done
+if [ ${#dmgs[@]} -ne 1 ]; then
+    echo "expected one disk image in $packageDir, found ${#dmgs[@]}" >&2
+    exit 1
+fi
+
+# Take EditSyn.app out of Craft's disk image; mac_package.py builds the real one.
+mnt=$(mktemp -d "$WORK/dmg.XXXXXX")
+detach() { hdiutil detach -quiet "$mnt" || hdiutil detach -quiet -force "$mnt" || true; }
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mnt" "${dmgs[0]}" >/dev/null
+trap detach EXIT
+mkdir -p "$WORK/out"
+rm -rf "$WORK/out/EditSyn.app"
+ditto "$mnt/EditSyn.app" "$WORK/out/EditSyn.app"
+detach
+trap - EXIT
+rmdir "$mnt"
+echo "built $WORK/out/EditSyn.app from ${dmgs[0]}"

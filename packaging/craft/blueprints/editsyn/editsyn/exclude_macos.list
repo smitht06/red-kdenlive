@@ -1,0 +1,15 @@
+plugins/plasma/.*
+
+# .*plugins/kf5/org\.kde\.kwindowsystem\.platforms.*
+# .*plugins/org\.kde\.kdecoration2.*
+# .*plugins/styles/libqmacstyle.dylib
+
+# rcodesign does not like the following files and we probably
+# do not need them
+# TODO: investigate why rcodesign does not like them
+## Qt5
+bin/gpg-wks-client
+lib/systemd/user/plasma-kglobalaccel.service
+
+## these lv2 files are cause problems with signing too, but are probably needed TODO fix
+lib/lv2/.*
