@@ -1,0 +1,318 @@
+name: release
+
+# A pushed editsyn-v* tag builds, signs and publishes; "Run workflow" builds test
+# packages (the Mac one signed ad hoc) and publishes nothing; pushes to master build
+# nothing. Setup and first run: dev-docs/releasing.md.
+on:
+  push:
+    tags: ["editsyn-v*"]
+  workflow_dispatch:
+
+# Least privilege: jobs only read the repo; publishing jobs ask for more themselves.
+permissions:
+  contents: read
+
+concurrency:
+  # Per ref and event: a manual test build never cancels (or is cancelled by) a tag build.
+  group: release-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: mac (EditSyn.app and DMG)
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Before anything is built: a tag must name the version in CMakeLists.txt.
+      - name: Version
+        run: |
+          V=$(python3 packaging/release/release_tools.py current-version)
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "editsyn-v$V" != "$GITHUB_REF_NAME" ]; then
+            echo "::error title=Version::the tag $GITHUB_REF_NAME does not match EDITSYN_VERSION $V in CMakeLists.txt"
+            exit 1
+          fi
+          echo "V=$V" >> "$GITHUB_ENV"
+          echo "APP=$RUNNER_TEMP/craft/out/EditSyn.app" >> "$GITHUB_ENV"
+          echo "DMG=dist/editsyn-$V-macos-arm64.dmg" >> "$GITHUB_ENV"
+
+      # A tag signs with the Developer ID, notarizes, staples and checks Gatekeeper; any
+      # failure fails the release. Every other run signs ad hoc and reads no Apple secret.
+      # Names only: check-secrets never prints a value.
+      - name: Developer ID secrets
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v')
+        env:
+          DEVELOPER_ID_CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: python3 packaging/release/mac_package.py check-secrets
+
+      - name: Disk space
+        run: df -h "$RUNNER_TEMP"
+
+      - name: Build (KDE Craft)
+        run: bash packaging/ci/build-macos.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/craft"
+
+      - name: Licences
+        run: |
+          test -f "$APP/Contents/Resources/licences/THIRD-PARTY-NOTICES.txt"
+          test -f "$APP/Contents/Resources/licences/EditSyn-COPYING.txt"
+
+      - name: Developer ID keychain
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v')
+        env:
+          DEVELOPER_ID_CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+        run: |
+          printf '%s' "$DEVELOPER_ID_CERT_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          printf '%s\n' "$APPSTORE_API_KEY_P8" > "$RUNNER_TEMP/notary_key.p8"
+          KEYCHAIN="$RUNNER_TEMP/developer-id.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          # security import, where an item the keychain already holds is fine; any other
+          # error stops the step.
+          import_item() {
+            local output
+            if output="$(security import "$@" 2>&1)"; then
+              if [ -n "$output" ]; then echo "$output"; fi
+            else
+              case "$output" in
+                *"already exists in the keychain"*) echo "already in the keychain: ${1##*/}" ;;
+                *) echo "$output" >&2; return 1 ;;
+              esac
+            fi
+          }
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          import_item "$RUNNER_TEMP/developer-id.p12" -k "$KEYCHAIN" -f pkcs12 \
+            -P "$DEVELOPER_ID_CERT_PASSWORD" -T /usr/bin/codesign
+          # Both Developer ID intermediates: G2 issues today's certificates, the previous
+          # sub-CA older ones. codesign then builds the chain whatever the runner ships.
+          # G2 is required; the older one only helps, so a failed download leaves a notice.
+          curl -fsSL --retry 2 --retry-all-errors https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          import_item "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$KEYCHAIN"
+          if curl -fsSL --retry 2 --retry-all-errors https://www.apple.com/certificateauthority/DeveloperIDCA.cer -o "$RUNNER_TEMP/DeveloperIDCA.cer"; then
+            import_item "$RUNNER_TEMP/DeveloperIDCA.cer" -k "$KEYCHAIN"
+          else
+            echo "::notice title=Developer ID intermediate::Couldn't download Apple's older Developer ID intermediate (DeveloperIDCA.cer); signing goes on with G2"
+          fi
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          DEVID_CN="$(python3 packaging/release/mac_package.py identity "$KEYCHAIN")"
+          echo "DEVID_CN=$DEVID_CN" >> "$GITHUB_ENV"
+
+      - name: Sign (Developer ID)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v')
+        run: python3 packaging/release/mac_package.py sign "$APP" --identity "$DEVID_CN" --entitlements kdenlive.entitlements
+
+      - name: Notarize the app
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v')
+        env:
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          python3 packaging/release/mac_package.py notarize "$APP" --key "$RUNNER_TEMP/notary_key.p8" \
+            --key-id "$APPSTORE_API_KEY_ID" --issuer "$APPSTORE_API_ISSUER_ID"
+
+      - name: Sign ad hoc
+        if: "!(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v'))"
+        run: python3 packaging/release/mac_package.py adhoc "$APP"
+
+      - name: Package (DMG)
+        run: |
+          mkdir -p dist
+          python3 packaging/release/mac_package.py dmg "$APP" "$DMG"
+
+      - name: Sign and notarize the DMG
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v')
+        env:
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          python3 packaging/release/mac_package.py sign-dmg "$DMG" --identity "$DEVID_CN"
+          python3 packaging/release/mac_package.py notarize "$DMG" --key "$RUNNER_TEMP/notary_key.p8" \
+            --key-id "$APPSTORE_API_KEY_ID" --issuer "$APPSTORE_API_ISSUER_ID"
+
+      - name: Gatekeeper check
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v')
+        run: python3 packaging/release/mac_package.py gatekeeper "$APP" "$DMG"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-dmg
+          path: dist/editsyn-*-macos-arm64.dmg
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: mac-craft-logs
+          path: ${{ runner.temp }}/craft/macos-arm-clang/logs/
+          if-no-files-found: ignore
+
+      - name: Remove the Developer ID keychain and files
+        if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/editsyn-v')
+        run: |
+          # By its fixed path: the keychain step may have failed before handing it on.
+          security delete-keychain "$RUNNER_TEMP/developer-id.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary_key.p8" \
+            "$RUNNER_TEMP/DeveloperIDG2CA.cer" "$RUNNER_TEMP/DeveloperIDCA.cer"
+
+  linux:
+    name: linux (.deb)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Before anything is built: a tag must name the version in CMakeLists.txt.
+      - name: Version
+        run: |
+          V=$(python3 packaging/release/release_tools.py current-version)
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "editsyn-v$V" != "$GITHUB_REF_NAME" ]; then
+            echo "::error title=Version::the tag $GITHUB_REF_NAME does not match EDITSYN_VERSION $V in CMakeLists.txt"
+            exit 1
+          fi
+          echo "V=$V" >> "$GITHUB_ENV"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      # KDE's AlmaLinux 9 image (glibc 2.34), so the .deb runs on Ubuntu 22.04 and later.
+      # As the runner's user, so the host can read what it leaves in $RUNNER_TEMP/craft.
+      - name: Build (KDE Craft, AlmaLinux 9)
+        run: |
+          mkdir -p "$RUNNER_TEMP/craft"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/work/home \
+            -v "$GITHUB_WORKSPACE:/src" -v "$RUNNER_TEMP/craft:/work" \
+            invent-registry.kde.org/sysadmin/ci-images/craft-appimage-alma9:latest \
+            bash -c 'mkdir -p "$HOME" && git config --global --add safe.directory "*" && bash /src/packaging/ci/build-linux.sh /src /work'
+
+      - name: Licences
+        run: |
+          test -f "$RUNNER_TEMP/craft/out/licences/THIRD-PARTY-NOTICES.txt"
+          test -f "$RUNNER_TEMP/craft/out/licences/EditSyn-COPYING.txt"
+
+      - name: Package (.deb)
+        run: |
+          python3 packaging/release/build_deb.py "$RUNNER_TEMP/craft/out/appdir" "$V" dist \
+            --licences "$RUNNER_TEMP/craft/out/licences"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-deb
+          path: dist/editsyn-*-linux-x86_64.deb
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: linux-craft-logs
+          path: ${{ runner.temp }}/craft/linux-64-gcc/logs/
+          if-no-files-found: ignore
+
+  # The DMG the mac job made (Developer ID signed and notarized on a tag), installed on a
+  # clean runner: the hardened runtime only shows its problems once the app is signed.
+  smoke-mac:
+    needs: mac
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-dmg
+          path: dist
+
+      - name: Install from the DMG
+        run: |
+          mnt=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mnt" dist/editsyn-*-macos-arm64.dmg
+          ditto "$mnt/EditSyn.app" /Applications/EditSyn.app
+          hdiutil detach "$mnt"
+          codesign --verify --deep --strict /Applications/EditSyn.app
+          test -f /Applications/EditSyn.app/Contents/Resources/licences/THIRD-PARTY-NOTICES.txt
+
+      - name: Smoke test (version, headless render)
+        run: |
+          V=$(python3 packaging/release/release_tools.py current-version)
+          FFPROBE=$(find /Applications/EditSyn.app -name ffprobe -type f | head -n 1)
+          python3 packaging/release/smoke.py --app /Applications/EditSyn.app/Contents/MacOS/EditSyn \
+            --version "$V" --project tests/dataset/test-mix.kdenlive --work "$RUNNER_TEMP/smoke" --ffprobe "$FFPROBE"
+
+  # The .deb on a clean Ubuntu 22.04, installed next to Ubuntu's own Kdenlive.
+  smoke-linux:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-deb
+          path: dist
+
+      # A user with a kdenliverc of their own, which no package step may touch.
+      - name: Install next to Kdenlive
+        run: |
+          useradd -m smoke
+          install -d -o smoke -g smoke /home/smoke/.config
+          printf '[EditSyn smoke test]\nkeep=yes\n' > /home/smoke/.config/kdenliverc
+          chown smoke:smoke /home/smoke/.config/kdenliverc
+          apt-get update
+          apt-get install -y --no-install-recommends python3 kdenlive ./dist/editsyn-*-linux-x86_64.deb
+          test -f /opt/editsyn/licences/THIRD-PARTY-NOTICES.txt
+
+      # A library the bundle leaves to the system that the Depends line does not pull in.
+      - name: No missing system library
+        run: |
+          missing=$(find /opt/editsyn -type f \( -name '*.so' -o -name '*.so.*' -o -perm -u+x \) | while read -r f; do
+            ldd "$f" 2>/dev/null | grep "not found" | sed "s|^|$f: |"
+          done)
+          if [ -n "$missing" ]; then
+            echo "$missing"
+            echo "::error title=Missing system libraries::ldd found libraries under /opt/editsyn that nothing installs"
+            exit 1
+          fi
+
+      - name: Smoke test (version, headless render)
+        run: |
+          V=$(python3 packaging/release/release_tools.py current-version)
+          FFPROBE=$(find /opt/editsyn -name ffprobe -type f | head -n 1)
+          cp tests/dataset/test-mix.kdenlive /home/smoke/test-mix.kdenlive
+          chown smoke:smoke /home/smoke/test-mix.kdenlive
+          runuser -u smoke -- env HOME=/home/smoke XDG_CONFIG_HOME=/home/smoke/.config \
+            python3 packaging/release/smoke.py --app /usr/bin/editsyn --version "$V" \
+            --project /home/smoke/test-mix.kdenlive --work /home/smoke/smoke --ffprobe "$FFPROBE"
+
+      - name: Purging keeps the user's settings
+        run: |
+          apt-get purge -y editsyn
+          test ! -e /opt/editsyn
+          grep -q '^keep=yes$' /home/smoke/.config/kdenliverc || {
+            echo "::error title=Settings::purging editsyn removed or changed the user's kdenliverc"
+            exit 1
+          }
