@@ -28,6 +28,44 @@ void captureMessage(QtMsgType, const QMessageLogContext &, const QString &messag
     g_messages << message;
 }
 
+// A bin clip of @p length frames; with @p spoken, a word "w<i>" every 25 frames from frame 25, 10 frames long
+QString recording(SequenceFixture &f, int length, bool spoken = true)
+{
+    const QString binId = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, length);
+    if (spoken) {
+        Transcript t;
+        t.engine = SpeechEngine::Vosk;
+        QVector<TranscriptWord> words;
+        for (int frame = 25; frame + 10 < length; frame += 25) {
+            TranscriptWord w;
+            w.text = QStringLiteral("w%1").arg(words.size());
+            w.start = frame / f.fps;
+            w.end = (frame + 10) / f.fps;
+            w.sentenceStart = words.isEmpty();
+            words << w;
+        }
+        t.merge(words, qMakePair(0, length - 1), f.fps);
+        t.save(f.binModel->getClipByBinID(binId));
+    }
+    return binId;
+}
+
+// Cuts the clip at @p clip into pieces of @p step frames; with @p dropEveryOther, deletes the 2nd, 4th… piece (source gaps, as Remove Silence leaves)
+void cutIntoPieces(SequenceFixture &f, int clip, int step, bool dropEveryOther)
+{
+    const int track = f.timeline->getClipTrackId(clip);
+    const int start = f.timeline->getClipPosition(clip);
+    const int end = start + f.timeline->getClipPlaytime(clip);
+    for (int pos = end - step; pos > start; pos -= step) {
+        REQUIRE(TimelineFunctions::requestClipCut(f.timeline, f.timeline->getClipByPosition(track, pos), pos));
+    }
+    if (dropEveryOther) {
+        for (int pos = start + step; pos < end; pos += 2 * step) {
+            REQUIRE(f.timeline->requestItemDeletion(f.timeline->getClipByPosition(track, pos)));
+        }
+    }
+}
+
 QStringList texts(SequenceTextSession &s)
 {
     QStringList result;
@@ -613,4 +651,57 @@ TEST_CASE("Deleting the last words of the sequence shows no error", "[sequencete
     REQUIRE(result == TextEditResult::Done);
     CHECK(f.timeline->getClipPlaytime(clip) == 37);
     CHECK_FALSE(g_messages.join(QLatin1Char('\n')).contains(i18n("No clip selected")));
+}
+
+TEST_CASE("SQ-33 pieces of one recording read as one clip", "[sequencetext]")
+{
+    SequenceFixture f;
+    const QString spoken = recording(f, 1000);
+    cutIntoPieces(f, f.insertAudio(spoken, f.audioTracks.at(0), 0, 1000), 50, true);
+    // An untranscribed recording cut into touching pieces
+    const QString silent = recording(f, 1000, false);
+    cutIntoPieces(f, f.insertAudio(silent, f.audioTracks.at(1), 0, 1000), 50, false);
+    SequenceTextSession s(f.timeline);
+    CHECK(s.clipSessions().size() == 2);
+    // One name line per recording: the untranscribed one (frame 0) before the spoken one's first word (frame 25)
+    const auto dividers = s.dividers();
+    REQUIRE(dividers.size() == 2);
+    CHECK(dividers.at(0).binId == silent);
+    CHECK(dividers.at(1).binId == spoken);
+    CHECK(s.untranscribedSpans() == QVector<QPair<int, int>>{{0, 1000}});
+    // Words every 25 frames; the first kept piece holds 1 word, the other nine 2 each
+    CHECK(texts(s).size() == 19);
+}
+
+TEST_CASE("SQ-34 a recording that comes back after another clip gets a divider again", "[sequencetext]")
+{
+    SequenceFixture f;
+    const QString a = recording(f, 500);
+    const QString b = f.clipSaying({QStringLiteral("bee")});
+    const int track = f.audioTracks.at(0);
+    cutIntoPieces(f, f.insertAudio(a, track, 0, 200), 100, false);
+    f.insertAudio(b, track, 200, 100);
+    // A again, from source frame 250 on
+    const int again = f.insertAudio(a, track, 400, 500);
+    REQUIRE(TimelineFunctions::requestClipCut(f.timeline, again, 650));
+    REQUIRE(f.timeline->requestItemDeletion(again));
+    SequenceTextSession s(f.timeline);
+    QStringList order;
+    for (const auto &d : s.dividers()) {
+        order << d.binId;
+    }
+    CHECK(order == QStringList({a, b, a}));
+}
+
+TEST_CASE("A piece that repeats earlier footage of the same recording stays its own clip", "[sequencetext]")
+{
+    SequenceFixture f;
+    const QString a = recording(f, 200);
+    f.insertAudio(a, f.audioTracks.at(0), 0, 200);
+    f.insertAudio(a, f.audioTracks.at(0), 200, 200);
+    SequenceTextSession s(f.timeline);
+    CHECK(s.clipSessions().size() == 2);
+    CHECK(texts(s).size() == 14);
+    // Same file twice in a row: one name line
+    CHECK(s.dividers().size() == 1);
 }

@@ -8,6 +8,7 @@
 #include "bin/projectclip.h"
 #include "clipmodel.hpp"
 #include "core.h"
+#include "silenceremover.hpp"
 #include "texteditsession.hpp"
 #include "timelinefunctions.hpp"
 #include "timelineitemmodel.hpp"
@@ -19,6 +20,7 @@
 #include <QAction>
 #include <QPoint>
 #include <QSet>
+#include <QUuid>
 #include <algorithm>
 
 const char *SequenceTextSession::speechProperty = "kdenlive:textedit_speech";
@@ -176,6 +178,7 @@ void SequenceTextSession::sync()
             m_timeline->getTrackById(tid)->setProperty(QString::fromUtf8(speechProperty), QStringLiteral("1"));
         }
         if (isSpeechTrack(tid)) {
+            joinPieces(clips);
             clipsOnSpeech << clips;
         }
     }
@@ -211,6 +214,35 @@ void SequenceTextSession::sync()
         kept.push_back(std::move(session));
     }
     m_clips = std::move(kept);
+}
+
+void SequenceTextSession::joinPieces(QVector<int> clips)
+{
+    // One track's clips in play order: an untagged piece that continues the recording of the clip before it joins that clip
+    std::sort(clips.begin(), clips.end(), [this](int a, int b) { return m_timeline->getClipPosition(a) < m_timeline->getClipPosition(b); });
+    const auto tagOf = [this](int clipId) { return QString::fromUtf8(m_timeline->getClipPtr(clipId)->service()->get(TextEditSession::groupProperty)); };
+    const auto setTag = [this](int clipId, const QString &tag) {
+        for (int id : {clipId, m_timeline->getClipSplitPartner(clipId)}) {
+            if (id > -1) {
+                m_timeline->getClipPtr(id)->service()->set(TextEditSession::groupProperty, tag.toUtf8().constData());
+            }
+        }
+    };
+    for (int i = 1; i < clips.size(); ++i) {
+        const int previous = clips.at(i - 1);
+        const int clip = clips.at(i);
+        if (!tagOf(clip).isEmpty() || m_timeline->getClipBinId(clip) != m_timeline->getClipBinId(previous) || m_timeline->getClipPtr(clip)->getSpeed() <= 0. ||
+            m_timeline->getClipPtr(previous)->getSpeed() <= 0. ||
+            SilenceRemover::sourceRange(m_timeline, clip).first <= SilenceRemover::sourceRange(m_timeline, previous).second) {
+            continue;
+        }
+        QString tag = tagOf(previous);
+        if (tag.isEmpty()) {
+            tag = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            setTag(previous, tag);
+        }
+        setTag(clip, tag);
+    }
 }
 
 TextEditSession *SequenceTextSession::clipSession(const QString &tag)
@@ -267,7 +299,16 @@ QVector<QPair<int, int>> SequenceTextSession::untranscribedSpans() const
         spans << session->untranscribedSpans();
     }
     std::sort(spans.begin(), spans.end());
-    return spans;
+    // Touching pieces read as one stretch
+    QVector<QPair<int, int>> joined;
+    for (const auto &span : std::as_const(spans)) {
+        if (!joined.isEmpty() && span.first <= joined.last().second) {
+            joined.last().second = std::max(joined.last().second, span.second);
+        } else {
+            joined << span;
+        }
+    }
+    return joined;
 }
 
 QVector<ClipDivider> SequenceTextSession::dividers() const
@@ -277,6 +318,7 @@ QVector<ClipDivider> SequenceTextSession::dividers() const
         d.frame = frame;
         const auto clip = m_clips.at(session)->binClip();
         d.name = clip ? clip->clipName() : QString();
+        d.binId = clip ? clip->clipId() : QString();
         d.transcribable = clip && isTranscribable(clip->clipType(), clip->hasAudio());
         return d;
     };
@@ -319,7 +361,14 @@ QVector<ClipDivider> SequenceTextSession::dividers() const
     while (next < wordless.size()) {
         result << wordless.at(next++);
     }
-    return result;
+    // A name line only where the file changes
+    QVector<ClipDivider> named;
+    for (const auto &d : std::as_const(result)) {
+        if (named.isEmpty() || d.binId.isEmpty() || named.last().binId != d.binId) {
+            named << d;
+        }
+    }
+    return named;
 }
 
 QVector<int> SequenceTextSession::matches(const QString &query) const

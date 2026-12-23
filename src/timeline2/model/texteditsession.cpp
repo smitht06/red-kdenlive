@@ -23,7 +23,9 @@
 #include <QSet>
 #include <QUuid>
 #include <algorithm>
+#include <climits>
 #include <cmath>
+#include <numeric>
 
 const char *TextEditSession::groupProperty = "kdenlive:texteditgroup";
 const char *TextEditSession::bleepProperty = "kdenlive:texteditbleep";
@@ -57,7 +59,7 @@ TextEditSession::TextEditSession(std::shared_ptr<TimelineItemModel> timeline, in
         }
     }
     m_binId = m_timeline->getClipBinId(audio);
-    m_transcript = Transcript::load(binClip());
+    reloadTranscript();
 }
 
 int TextEditSession::audioClipFor(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)
@@ -88,7 +90,13 @@ Transcript &TextEditSession::transcript()
 
 void TextEditSession::reloadTranscript()
 {
-    m_transcript = Transcript::load(binClip());
+    const auto clip = binClip();
+    const QString text = clip ? clip->getProducerProperty(Transcript::property) : QString();
+    if (text == m_transcriptText && !m_transcriptText.isEmpty()) {
+        return;
+    }
+    m_transcript = Transcript::fromJson(text.toUtf8());
+    m_transcriptText = text;
 }
 
 const TranscriptWord &TextEditSession::wordOf(const VisibleWord &word) const
@@ -180,14 +188,36 @@ QVector<VisibleWord> TextEditSession::visibleWords() const
         }
     }
     const double fps = pCore->getCurrentFps();
+    // Pieces by source start, with the furthest source end so far, to find a word's pieces without scanning them all
+    QVector<int> bySource(pieces.size());
+    std::iota(bySource.begin(), bySource.end(), 0);
+    std::sort(bySource.begin(), bySource.end(), [&pieces](int a, int b) { return pieces.at(a).first < pieces.at(b).first; });
+    QVector<int> reach(pieces.size());
+    for (int k = 0; k < bySource.size(); ++k) {
+        reach[k] = std::max(k > 0 ? reach.at(k - 1) : INT_MIN, pieces.at(bySource.at(k)).last);
+    }
+    QVector<int> candidates;
     for (int i = 0; i < m_transcript.words.size(); ++i) {
         const auto &w = m_transcript.words.at(i);
         const double from = w.start * fps;
         const double to = std::max(w.end * fps, from);
+        // A piece can hold the word only if it starts at or before the word's end and ends after its start
+        candidates.clear();
+        int k = int(std::upper_bound(bySource.cbegin(), bySource.cend(), to, [&pieces](double value, int p) { return value < pieces.at(p).first; }) -
+                    bySource.cbegin()) -
+                1;
+        for (; k >= 0 && reach.at(k) + 1 > from; --k) {
+            candidates << bySource.at(k);
+        }
+        if (candidates.isEmpty()) {
+            continue;
+        }
+        // Same order as the pieces, so ties go to the same piece as before
+        std::sort(candidates.begin(), candidates.end());
         double inside = 0.;
         int best = -1;
         double bestShare = -1.;
-        for (int p = 0; p < pieces.size(); ++p) {
+        for (int p : std::as_const(candidates)) {
             const Piece &piece = pieces.at(p);
             const double share = std::min(to, double(piece.last + 1)) - std::max(from, double(piece.first));
             const bool pointInside = to == from && from >= piece.first && from < piece.last + 1;
@@ -234,7 +264,8 @@ QVector<VisibleWord> TextEditSession::visibleWords() const
         }
         v.start = std::clamp(int(std::lround(tStart)), piece.position, piece.position + piece.playtime - 1);
         v.end = std::clamp(int(std::lround(tEnd)), v.start + 1, piece.position + piece.playtime);
-        for (const Piece &other : pieces) {
+        for (int p : std::as_const(candidates)) {
+            const Piece &other = pieces.at(p);
             if (std::min(to, double(other.last + 1)) - std::max(from, double(other.first)) > 0. || other.id == piece.id) {
                 v.spans << spanIn(other);
             }

@@ -137,4 +137,6 @@ protected:
     QString m_tag;
     QString m_binId;
     Transcript m_transcript;
+    /** @brief The stored transcript text m_transcript was read from */
+    QString m_transcriptText;
 };

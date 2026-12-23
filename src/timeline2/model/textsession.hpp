@@ -41,6 +41,8 @@ struct ClipDivider
     /** @brief Timeline frame the divider seeks to */
     int frame{0};
     QString name;
+    /** @brief The clip's file in the bin */
+    QString binId;
     /** @brief False for clips that cannot be transcribed, such as nested sequences */
     bool transcribable{true};
     /** @brief Index into visibleWords() of the first word after the divider, -1 when the clip shows no words */

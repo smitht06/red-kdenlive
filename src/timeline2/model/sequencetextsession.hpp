@@ -84,6 +84,8 @@ public:
     TextEditResult bleepMatches(const QString &query, QString &message) override;
 
 private:
+    /** @brief Gives untagged pieces that continue the recording of the clip before them on the track that clip's tag */
+    void joinPieces(QVector<int> clips);
     std::shared_ptr<TimelineItemModel> m_timeline;
     std::vector<std::unique_ptr<TextEditSession>> m_clips;
     /** @brief True when @p clipId is a bleep clip */
