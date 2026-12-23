@@ -11,15 +11,23 @@ Usage::
     release_tools.py current-version                      # EDITSYN_VERSION in CMakeLists.txt
     release_tools.py set-version X.Y.Z[rcN]               # rewrite EDITSYN_VERSION in CMakeLists.txt
     release_tools.py set-notes X.Y.Z NOTES_FILE           # put the notes in the README's "Latest release" block
+    release_tools.py watch editsyn-vX.Y.Z                 # follow the tag's CI run: 0 success, 1 failure, 3 timeout
+    release_tools.py verify X.Y.Z[rcN]                    # check the GitHub release, the cask and the apt index
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import re
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[2]
 CMAKELISTS = ROOT / "CMakeLists.txt"
@@ -30,6 +38,12 @@ README = ROOT / "README.md"
 TAG_PREFIX = "editsyn-v"
 # The first release when no stable tag exists yet.
 FIRST_VERSION = "0.1.0"
+REPO_API = "https://api.github.com/repos/smitht06/red-kdenlive"
+APT_PACKAGES = "https://editsyn-apt.pages.dev/dists/stable/main/binary-amd64/Packages"
+CASK = "https://raw.githubusercontent.com/smitht06/homebrew-editsyn/main/Casks/editsyn.rb"
+# Tag pushes only: the weekly Kdenlive update runs are schedule or workflow_dispatch events.
+RUNS = f"{REPO_API}/actions/runs?event=push&per_page=20"
+EXPECTED_ASSETS = ("macos-arm64.dmg", "linux-x86_64.deb")
 NOTES_START = "<!-- latest-release:start -->"
 NOTES_END = "<!-- latest-release:end -->"
 
@@ -149,6 +163,136 @@ def set_readme_notes(text: str, version: str, notes: str) -> str:
     return f"{text[:start + len(NOTES_START)]}\n{block}\n{text[end:]}"
 
 
+# -- GitHub Actions -------------------------------------------------------------------
+
+
+def http_get(url: str) -> bytes:
+    """GET a URL, with GITHUB_TOKEN if set (raises the anonymous API's 60 requests an hour)."""
+    headers = {"User-Agent": "editsyn-release-tools", "Accept": "application/vnd.github+json"}
+    token = os.environ.get("GITHUB_TOKEN")
+    if token and url.startswith("https://api.github.com/"):
+        headers["Authorization"] = f"Bearer {token}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as resp:
+        return resp.read()
+
+
+def get_json(url: str):
+    """GET a URL as JSON."""
+    return json.loads(http_get(url))
+
+
+def get_text(url: str) -> str:
+    """GET a URL as text."""
+    return http_get(url).decode()
+
+
+def find_tag_run(runs: list, tag: str) -> dict | None:
+    """Newest push-triggered run for `tag` (a tag push's head_branch is the tag)."""
+    for run in runs:
+        if run.get("head_branch") == tag and run.get("event") == "push":
+            return run
+    return None
+
+
+def run_outcome(run: dict) -> str:
+    """'pending' until the run completes, then 'success' or 'failure'."""
+    if run.get("status") != "completed":
+        return "pending"
+    return "success" if run.get("conclusion") == "success" else "failure"
+
+
+def job_lines(jobs: list) -> list[str]:
+    """One line per job: its conclusion once it has one, otherwise its status."""
+    return [f"  {job.get('name', '?')}: {job.get('conclusion') or job.get('status') or '?'}" for job in jobs]
+
+
+def watch(tag: str, *, interval: float = 180, timeout: float = 4 * 3600,
+          fetch: Callable[[str], object] = get_json,
+          sleep: Callable[[float], None] = time.sleep,
+          clock: Callable[[], float] = time.monotonic,
+          out=print) -> int:
+    """Follow a tag's CI run until it ends; 0 success, 1 failure, 3 timeout. Prints only when
+    something changed."""
+    deadline = clock() + timeout
+    last = None
+    while True:
+        try:
+            run = find_tag_run(fetch(RUNS)["workflow_runs"], tag)
+            if run is None:
+                lines = [f"{tag}: no CI run yet (waiting for GitHub to start it)"]
+            else:
+                jobs = fetch(f"{REPO_API}/actions/runs/{run['id']}/jobs")["jobs"]
+                lines = [f"{tag}: run {run['id']} {run_outcome(run)} — {run.get('html_url', '')}"]
+                lines += job_lines(jobs)
+        except (urllib.error.URLError, OSError, KeyError, ValueError) as exc:
+            run, lines = None, [f"{tag}: GitHub API error ({exc}); retrying"]
+        if lines != last:
+            out("\n".join(lines))
+            last = lines
+        if run is not None and run_outcome(run) != "pending":
+            return 0 if run_outcome(run) == "success" else 1
+        if clock() >= deadline:
+            out(f"{tag}: timed out waiting for CI")
+            return 3
+        sleep(interval)
+
+
+# -- published packages -----------------------------------------------------------------
+
+
+def apt_version(packages: str) -> str | None:
+    """The editsyn version in an APT Packages file, or None."""
+    for stanza in packages.split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in stanza.splitlines() if ": " in line)
+        if fields.get("Package") == "editsyn":
+            return fields.get("Version")
+    return None
+
+
+def cask_version(cask: str) -> str | None:
+    """The version in a Homebrew cask, or None."""
+    match = re.search(r'^\s*version\s+"([^"]+)"', cask, re.M)
+    return match[1] if match else None
+
+
+def missing_assets(release: dict, version: str) -> list[str]:
+    """The expected package files the GitHub release lacks."""
+    names = {asset.get("name") for asset in release.get("assets", [])}
+    return [name for name in (f"editsyn-{version}-{suffix}" for suffix in EXPECTED_ASSETS) if name not in names]
+
+
+def verify(version: str, *, fetch_json: Callable[[str], object] = get_json,
+           fetch_text: Callable[[str], str] = get_text) -> list[str]:
+    """Problems found (empty = the release is fully published). A release candidate is a
+    GitHub pre-release only, so for one only the GitHub release is checked."""
+    problems: list[str] = []
+    prerelease = is_prerelease(version)
+    tag = f"{TAG_PREFIX}{version}"
+    try:
+        release = fetch_json(f"{REPO_API}/releases/tags/{tag}")
+        missing = missing_assets(release, version)
+        if missing:
+            problems.append(f"GitHub release {tag} is missing: {', '.join(missing)}")
+        if bool(release.get("prerelease")) != prerelease:
+            want = "marked" if prerelease else "not marked"
+            problems.append(f"GitHub release {tag} should be {want} as a pre-release")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        problems.append(f"GitHub release {tag} not found ({exc})")
+    if prerelease:
+        return problems
+    for label, url, parse, expected in (
+            ("APT index", APT_PACKAGES, apt_version, debian_version(version)),
+            ("Homebrew cask", CASK, cask_version, version)):
+        try:
+            found = parse(fetch_text(url))
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            problems.append(f"{label}: fetch failed ({exc})")
+            continue
+        if found != expected:
+            problems.append(f"{label} is at {found or 'unknown'}, expected {expected}")
+    return problems
+
+
 # -- command line ---------------------------------------------------------------------
 
 
@@ -164,8 +308,19 @@ def main(argv: list[str] | None = None) -> int:
     sn = sub.add_parser("set-notes")
     sn.add_argument("version")
     sn.add_argument("notes_file")
+    sub.add_parser("watch").add_argument("tag")
+    sub.add_parser("verify").add_argument("version")
     args = parser.parse_args(argv)
 
+    if args.cmd == "watch":
+        return watch(args.tag)
+    if args.cmd == "verify":
+        problems = verify(args.version.removeprefix(TAG_PREFIX))
+        for problem in problems:
+            print(problem)
+        if not problems:
+            print(f"{TAG_PREFIX}{args.version.removeprefix(TAG_PREFIX)} is fully published")
+        return 1 if problems else 0
     try:
         if args.cmd == "next-version":
             print(next_version(git_tags(), args.part))
