@@ -516,3 +516,123 @@ TEST_CASE("Hundreds of cuts in one undo entry", "[sequencetext]")
     CHECK(s.visibleWords().size() == 600);
     CHECK(f.timeline->getClipPlaytime(clip) == 3000);
 }
+
+namespace {
+QStringList allTexts(SequenceTextSession &s)
+{
+    QStringList result;
+    for (const auto &v : s.visibleWords()) {
+        result << s.wordOf(v).text;
+    }
+    return result;
+}
+
+int indexOf(SequenceTextSession &s, const QString &text)
+{
+    const auto words = s.visibleWords();
+    for (int i = 0; i < words.size(); ++i) {
+        if (s.wordOf(words.at(i)).text == text) {
+            return i;
+        }
+    }
+    return -1;
+}
+} // namespace
+
+TEST_CASE("SQ-25 delete all matches cuts them in every clip as one undo entry", "[sequencetext]")
+{
+    SequenceFixture f;
+    for (int i = 0; i < 3; ++i) {
+        f.insertAudio(f.clipSaying({QStringLiteral("hello"), QStringLiteral("there")}), f.audioTracks.at(0), 600 * i);
+    }
+    SequenceTextSession s(f.timeline);
+    QString message;
+    REQUIRE(s.deleteMatches(QStringLiteral("hello"), 0, message) == TextEditResult::Done);
+    CHECK_FALSE(allTexts(s).contains(QStringLiteral("hello")));
+    CHECK(allTexts(s).count(QStringLiteral("there")) == 3);
+    f.undoStack->undo();
+    CHECK(allTexts(s).count(QStringLiteral("hello")) == 3);
+}
+
+TEST_CASE("SQ-26 remove filler words works across clips as one undo entry", "[sequencetext]")
+{
+    SequenceFixture f;
+    f.insertAudio(f.clipSaying({QStringLiteral("so"), QStringLiteral("um"), QStringLiteral("yes")}), f.audioTracks.at(0), 0);
+    f.insertAudio(f.clipSaying({QStringLiteral("uh"), QStringLiteral("no")}), f.audioTracks.at(0), 600);
+    SequenceTextSession s(f.timeline);
+    QString message;
+    REQUIRE(s.removeFillers(0, message) == TextEditResult::Done);
+    CHECK(allTexts(s) == QStringList({QStringLiteral("so"), QStringLiteral("yes"), QStringLiteral("no")}));
+    f.undoStack->undo();
+    CHECK(allTexts(s).size() == 5);
+}
+
+TEST_CASE("SQ-27 muting silences only the speaker's clip", "[sequencetext]")
+{
+    SequenceFixture f;
+    const int speech = f.insertAudio(f.clipSaying({QStringLiteral("a"), QStringLiteral("darn"), QStringLiteral("b")}), f.audioTracks.at(0), 0);
+    const QString musicBin = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    const int music = f.insertAudio(musicBin, f.audioTracks.at(1), 0);
+    SequenceTextSession s(f.timeline);
+    s.setSpeechTrack(f.audioTracks.at(1), false);
+    QString message;
+    REQUIRE(s.muteWords({indexOf(s, QStringLiteral("darn"))}, message) == TextEditResult::Done);
+    const auto words = s.visibleWords();
+    CHECK(words.at(indexOf(s, QStringLiteral("darn"))).muted);
+    CHECK_FALSE(words.at(indexOf(s, QStringLiteral("a"))).muted);
+    CHECK(f.timeline->getClipPosition(music) == 0);
+    CHECK(f.timeline->getClipPlaytime(music) == 500);
+    int speechTotal = 0;
+    for (int id : f.timeline->getItemsInRange(f.audioTracks.at(0), 0, -1, false)) {
+        speechTotal += f.timeline->getClipPlaytime(id);
+    }
+    CHECK(speechTotal == 500);
+    CHECK(f.timeline->getClipPosition(speech) == 0);
+}
+
+TEST_CASE("SQ-28 bleeping silences the speaker and puts a bleep under the word", "[sequencetext]")
+{
+    SequenceFixture f;
+    f.insertAudio(f.clipSaying({QStringLiteral("a"), QStringLiteral("darn"), QStringLiteral("b")}), f.audioTracks.at(0), 0);
+    const QString musicBin = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    const int music = f.insertAudio(musicBin, f.audioTracks.at(1), 0);
+    SequenceTextSession s(f.timeline);
+    s.setSpeechTrack(f.audioTracks.at(1), false);
+    QString message;
+    REQUIRE(s.bleepWords({indexOf(s, QStringLiteral("darn"))}, message) == TextEditResult::Done);
+    CHECK(s.visibleWords().at(indexOf(s, QStringLiteral("darn"))).bleeped);
+    REQUIRE(s.clipSessions().size() == 1);
+    CHECK(s.clipSessions().first()->bleepClips().size() == 1);
+    CHECK(f.timeline->getItemsInRange(f.audioTracks.at(1), 0, -1, false).size() == 1);
+    CHECK(f.timeline->getClipPlaytime(music) == 500);
+    f.undoStack->undo();
+    CHECK(s.clipSessions().first()->bleepClips().isEmpty());
+}
+
+TEST_CASE("SQ-29 remove silence cuts only where no speech track has a word", "[sequencetext]")
+{
+    SequenceFixture f;
+    const QString aBin = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    {
+        Transcript t;
+        t.engine = SpeechEngine::Vosk;
+        TranscriptWord w1{QStringLiteral("a"), 25 / f.fps, 35 / f.fps, true};
+        TranscriptWord w2{QStringLiteral("b"), 200 / f.fps, 210 / f.fps, true};
+        t.merge({w1, w2}, qMakePair(0, 499), f.fps);
+        t.save(f.binModel->getClipByBinID(aBin));
+    }
+    const QString xBin = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    f.setWords(xBin, {QStringLiteral("x")}, {{100, 110}});
+    f.insertAudio(aBin, f.audioTracks.at(0), 0, 300);
+    f.insertAudio(xBin, f.audioTracks.at(1), 0, 300);
+    SequenceTextSession s(f.timeline);
+    QString message;
+    REQUIRE(s.removeNoSpeech(0, message) == TextEditResult::Done);
+    CHECK(allTexts(s) == QStringList({QStringLiteral("a"), QStringLiteral("x"), QStringLiteral("b")}));
+    int total = 0;
+    for (int id : f.timeline->getItemsInRange(f.audioTracks.at(0), 0, -1, false)) {
+        total += f.timeline->getClipPlaytime(id);
+    }
+    // Kept: a 25-35, x 100-110, b 200-210
+    CHECK(total == 30);
+}

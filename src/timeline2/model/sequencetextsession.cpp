@@ -108,13 +108,7 @@ SequenceCutPlan SequenceTextSession::planDelete(const QVector<int> &visibleIndex
         }
     }
     if (!plan.spans.isEmpty()) {
-        const int start = plan.spans.first().first;
-        for (int tid : m_timeline->getAllTracksIds()) {
-            if (m_timeline->getTrackById_const(tid)->isLocked() && !m_timeline->getItemsInRange(tid, start, -1, true).empty()) {
-                plan.lockedTrack = tid;
-                break;
-            }
-        }
+        plan.lockedTrack = lockedTrackFrom(plan.spans.first().first);
     }
     return plan;
 }
@@ -425,37 +419,207 @@ TextEditResult SequenceTextSession::deleteWords(const QVector<int> &visibleIndex
     return TextEditResult::Done;
 }
 
-TextEditResult SequenceTextSession::removeFillers(int, QString &)
+TextEditResult SequenceTextSession::removeFillers(int margin, QString &message)
 {
-    return TextEditResult::Nothing;
+    const auto words = visibleWords();
+    QVector<int> fillers;
+    for (int i = 0; i < words.size(); ++i) {
+        if (Transcript::isFiller(wordOf(words.at(i)).text)) {
+            fillers << i;
+        }
+    }
+    return deleteWords(fillers, margin, i18n("Remove filler words"), message);
 }
 
-TextEditResult SequenceTextSession::deleteMatches(const QString &, int, QString &)
+TextEditResult SequenceTextSession::deleteMatches(const QString &query, int margin, QString &message)
 {
-    return TextEditResult::Nothing;
+    return deleteWords(matches(query), margin, i18n("Delete all matches"), message);
 }
 
-TextEditResult SequenceTextSession::removeNoSpeech(int, QString &)
+int SequenceTextSession::lockedTrackFrom(int start) const
 {
-    return TextEditResult::Nothing;
+    for (int tid : m_timeline->getAllTracksIds()) {
+        if (m_timeline->getTrackById_const(tid)->isLocked() && !m_timeline->getItemsInRange(tid, start, -1, true).empty()) {
+            return tid;
+        }
+    }
+    return -1;
 }
 
-TextEditResult SequenceTextSession::muteWords(const QVector<int> &, QString &)
+TextEditResult SequenceTextSession::removeNoSpeech(int margin, QString &message)
 {
-    return TextEditResult::Nothing;
+    // Where the speech tracks play, minus where any of their clips has speech
+    QVector<QPair<int, int>> covered;
+    QVector<QPair<int, int>> speech;
+    for (const auto &session : m_clips) {
+        QVector<QPair<int, int>> pieces;
+        for (int piece : session->audioPieces()) {
+            if (isSpeechTrack(m_timeline->getClipTrackId(piece))) {
+                const int start = m_timeline->getClipPosition(piece);
+                pieces << qMakePair(start, start + m_timeline->getClipPlaytime(piece));
+            }
+        }
+        if (pieces.isEmpty()) {
+            continue;
+        }
+        covered << pieces;
+        if (session->visibleWords().isEmpty()) {
+            // Nothing transcribed or nothing said: never cut it as silence
+            speech << pieces;
+            continue;
+        }
+        const auto silent = session->noSpeechSpans(margin);
+        for (const auto &piece : std::as_const(pieces)) {
+            int cursor = piece.first;
+            for (const auto &gap : silent) {
+                const int from = std::max(gap.first, piece.first);
+                const int to = std::min(gap.second, piece.second);
+                if (to <= from) {
+                    continue;
+                }
+                if (from > cursor) {
+                    speech << qMakePair(cursor, from);
+                }
+                cursor = std::max(cursor, to);
+            }
+            if (cursor < piece.second) {
+                speech << qMakePair(cursor, piece.second);
+            }
+        }
+        // Untranscribed parts are not silence either
+        speech << session->untranscribedSpans();
+    }
+    const auto merge = [](QVector<QPair<int, int>> spans) {
+        std::sort(spans.begin(), spans.end());
+        QVector<QPair<int, int>> merged;
+        for (const auto &span : std::as_const(spans)) {
+            if (!merged.isEmpty() && span.first <= merged.last().second) {
+                merged.last().second = std::max(merged.last().second, span.second);
+            } else if (span.second > span.first) {
+                merged << span;
+            }
+        }
+        return merged;
+    };
+    covered = merge(covered);
+    speech = merge(speech);
+    QVector<QPair<int, int>> cuts;
+    for (const auto &span : std::as_const(covered)) {
+        int cursor = span.first;
+        for (const auto &talk : std::as_const(speech)) {
+            if (talk.second <= cursor || talk.first >= span.second) {
+                continue;
+            }
+            if (talk.first > cursor) {
+                cuts << qMakePair(cursor, talk.first);
+            }
+            cursor = std::max(cursor, talk.second);
+        }
+        if (cursor < span.second) {
+            cuts << qMakePair(cursor, span.second);
+        }
+    }
+    const auto mixes = mixRegions();
+    bool skipped = false;
+    cuts.erase(std::remove_if(cuts.begin(), cuts.end(),
+                              [&](const QPair<int, int> &c) {
+                                  const bool inMix = std::any_of(mixes.cbegin(), mixes.cend(),
+                                                                 [&c](const QPair<int, int> &m) { return c.first < m.second && c.second > m.first; });
+                                  skipped = skipped || inMix;
+                                  return inMix;
+                              }),
+               cuts.end());
+    if (cuts.isEmpty()) {
+        return TextEditResult::Nothing;
+    }
+    const int locked = lockedTrackFrom(cuts.first().first);
+    if (locked > -1) {
+        message = i18n("Track %1 is locked.", m_timeline->getTrackFullName(locked));
+        return TextEditResult::Refused;
+    }
+    EditLog log;
+    if (!cutInto(cuts, log)) {
+        message = i18n("The sequence could not be cut.");
+        return TextEditResult::Refused;
+    }
+    pCore->pushUndo(log.undo(), log.redo(), i18n("Remove silence"));
+    sync();
+    if (skipped) {
+        message = i18n("Silence inside a mix was kept.");
+        return TextEditResult::SkippedMix;
+    }
+    return TextEditResult::Done;
 }
 
-TextEditResult SequenceTextSession::muteMatches(const QString &, QString &)
+QVector<QVector<int>> SequenceTextSession::localIndexes(const QVector<int> &visibleIndexes) const
 {
-    return TextEditResult::Nothing;
+    QVector<QVector<int>> local(int(m_clips.size()));
+    const auto words = visibleWords();
+    QVector<QVector<VisibleWord>> clipWords;
+    for (const auto &session : m_clips) {
+        clipWords << session->visibleWords();
+    }
+    for (int index : visibleIndexes) {
+        if (index < 0 || index >= words.size()) {
+            continue;
+        }
+        const VisibleWord &w = words.at(index);
+        const auto &own = clipWords.at(w.session);
+        for (int k = 0; k < own.size(); ++k) {
+            if (own.at(k).word == w.word && own.at(k).start == w.start) {
+                local[w.session] << k;
+                break;
+            }
+        }
+    }
+    return local;
 }
 
-TextEditResult SequenceTextSession::bleepWords(const QVector<int> &, QString &)
+TextEditResult SequenceTextSession::silenceWords(const QVector<int> &visibleIndexes, bool bleep, QString &message)
 {
-    return TextEditResult::Nothing;
+    const auto local = localIndexes(visibleIndexes);
+    EditLog log;
+    bool skipped = false;
+    for (int i = 0; i < local.size(); ++i) {
+        if (local.at(i).isEmpty()) {
+            continue;
+        }
+        QString clipMessage;
+        const TextEditResult result =
+            bleep ? m_clips.at(i)->bleepWordsInto(local.at(i), log, clipMessage) : m_clips.at(i)->muteWordsInto(local.at(i), log, clipMessage);
+        if (result == TextEditResult::Refused) {
+            log.undo()();
+            message = clipMessage;
+            return result;
+        }
+        if (result == TextEditResult::SkippedMix) {
+            skipped = true;
+            message = clipMessage;
+        }
+    }
+    if (log.isEmpty()) {
+        return skipped ? TextEditResult::SkippedMix : TextEditResult::Nothing;
+    }
+    pCore->pushUndo(log.undo(), log.redo(), bleep ? i18n("Bleep words") : i18n("Mute words"));
+    return skipped ? TextEditResult::SkippedMix : TextEditResult::Done;
 }
 
-TextEditResult SequenceTextSession::bleepMatches(const QString &, QString &)
+TextEditResult SequenceTextSession::muteWords(const QVector<int> &visibleIndexes, QString &message)
 {
-    return TextEditResult::Nothing;
+    return silenceWords(visibleIndexes, false, message);
+}
+
+TextEditResult SequenceTextSession::muteMatches(const QString &query, QString &message)
+{
+    return muteWords(matches(query), message);
+}
+
+TextEditResult SequenceTextSession::bleepWords(const QVector<int> &visibleIndexes, QString &message)
+{
+    return silenceWords(visibleIndexes, true, message);
+}
+
+TextEditResult SequenceTextSession::bleepMatches(const QString &query, QString &message)
+{
+    return bleepWords(matches(query), message);
 }

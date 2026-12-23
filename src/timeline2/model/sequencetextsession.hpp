@@ -85,6 +85,12 @@ private:
     bool isBleep(int clipId) const;
     /** @brief Same-track mix regions of every track, as timeline frames */
     QVector<QPair<int, int>> mixRegions() const;
+    /** @brief A locked track holding an item that ends after @p start, -1 if none */
+    int lockedTrackFrom(int start) const;
+    /** @brief visibleWords() indexes as indexes into each clip session's own visibleWords() */
+    QVector<QVector<int>> localIndexes(const QVector<int> &visibleIndexes) const;
+    /** @brief Mutes or bleeps the words in their own clips, as one undo entry */
+    TextEditResult silenceWords(const QVector<int> &visibleIndexes, bool bleep, QString &message);
     /** @brief Removes the guides in [@p from, @p to) and moves the later ones back by the cut length */
     bool cutGuides(int from, int to, double fps, Fun &undo, Fun &redo);
     /** @brief Deletes, shortens and moves subtitles for a cut of [@p from, @p to) */
