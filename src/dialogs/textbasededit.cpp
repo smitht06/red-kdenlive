@@ -16,6 +16,7 @@
 #include "monitor/monitorproxy.h"
 #include "pythoninterfaces/speechtotextvosk.h"
 #include "pythoninterfaces/speechtotextwhisper.h"
+#include "timeline2/model/sequencetextsession.hpp"
 #include "timeline2/model/texteditsession.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
 #include "timeline2/model/transcript.hpp"
@@ -1817,6 +1818,12 @@ void TextBasedEdit::setupTimelineMode()
         layout()->addWidget(m_timelinePanel);
     }
     m_timelinePanel->hide();
+    m_stopTranscription = new QAction(QIcon::fromTheme(QStringLiteral("process-stop")), i18n("Stop"), this);
+    connect(m_stopTranscription, &QAction::triggered, this, [this]() {
+        stopTimelineJob();
+        m_timelinePanel->hideMessage();
+        m_timelinePanel->refresh();
+    });
     connect(m_timelinePanel, &TimelineTextPanel::installWhisperRequested, m_speechConfig, &QAction::trigger);
     connect(m_timelinePanel, &TimelineTextPanel::transcribeRequested, this, &TextBasedEdit::transcribeTimelineClip);
     connect(m_timelinePanel, &TimelineTextPanel::loadSelectedRequested, this, [this]() {
@@ -1864,7 +1871,7 @@ void TextBasedEdit::setTimelineMode(bool enabled)
 
 void TextBasedEdit::stopTimelineJob()
 {
-    m_timelineQueue.clear();
+    m_timelineQueue.stop();
     if (!m_timelineJob) {
         return;
     }
@@ -1921,26 +1928,48 @@ void TextBasedEdit::openTimelineClip(const std::shared_ptr<TimelineItemModel> &t
     transcribeTimelineClip();
 }
 
-TextEditSession *TextBasedEdit::firstClipSession()
+TextEditSession *TextBasedEdit::clipSessionFor(const QString &tag)
 {
     TextSession *shown = m_timelinePanel ? m_timelinePanel->session() : nullptr;
-    return shown && !shown->clipSessions().isEmpty() ? shown->clipSessions().constFirst() : nullptr;
+    if (!shown) {
+        return nullptr;
+    }
+    for (TextEditSession *clip : shown->clipSessions()) {
+        if (clip->groupTag() == tag) {
+            return clip;
+        }
+    }
+    return nullptr;
+}
+
+void TextBasedEdit::queueNewClips()
+{
+    auto *sequence = m_timelinePanel ? dynamic_cast<SequenceTextSession *>(m_timelinePanel->session()) : nullptr;
+    if (!sequence) {
+        return;
+    }
+    sequence->sync();
+    m_timelineQueue.rebuild(sequence);
+    if (!m_timelineQueue.isEmpty() && (!m_timelineJob || m_timelineJob->state() == QProcess::NotRunning)) {
+        transcribeTimelineClip();
+    }
 }
 
 void TextBasedEdit::transcribeTimelineClip()
 {
-    TextEditSession *session = firstClipSession();
+    TextSession *session = m_timelinePanel->session();
     if (!session || (m_timelineJob && m_timelineJob->state() != QProcess::NotRunning)) {
         return;
     }
-    m_timelineQueue = session->sourceMissingRanges();
-    if (m_timelineQueue.isEmpty()) {
-        return;
+    if (auto *single = dynamic_cast<TextEditSession *>(session)) {
+        auto clip = single->binClip();
+        if (!single->sourceMissingRanges().isEmpty() && (!clip || !SequenceTextSession::isTranscribable(clip->clipType(), clip->hasAudio()))) {
+            m_timelinePanel->showMessage(i18n("Only clips made from a media file can be edited by text."), KMessageWidget::Information);
+            return;
+        }
     }
-    auto clip = session->binClip();
-    if (!clip || clip->clipType() == ClipType::Playlist || clip->clipType() == ClipType::Timeline) {
-        m_timelinePanel->showMessage(i18n("Only clips made from a media file can be edited by text."), KMessageWidget::Information);
-        m_timelineQueue.clear();
+    m_timelineQueue.rebuild(session);
+    if (m_timelineQueue.isEmpty()) {
         return;
     }
     const auto ready = [](SpeechToText *stt, const QString &dependency) {
@@ -1952,7 +1981,7 @@ void TextBasedEdit::transcribeTimelineClip()
     const SpeechEngine engine = Transcript::chooseEngine(ready(whisper.get(), QStringLiteral("openai-whisper")), ready(vosk.get(), QStringLiteral("vosk")));
     if (engine == SpeechEngine::None) {
         m_timelinePanel->showMessage(i18n("Please configure speech to text."), KMessageWidget::Warning, m_speechConfig);
-        m_timelineQueue.clear();
+        m_timelineQueue.stop();
         return;
     }
     if (engine == SpeechEngine::Whisper) {
@@ -1960,7 +1989,7 @@ void TextBasedEdit::transcribeTimelineClip()
     } else {
         m_timelineStt = std::move(vosk);
     }
-    session->transcript().engine = engine;
+    m_timelineEngine = engine;
     transcribeNextRange();
     if (Transcript::offerWhisperInstall(engine)) {
         m_timelinePanel->showEngineNotice(engine);
@@ -1969,13 +1998,22 @@ void TextBasedEdit::transcribeTimelineClip()
 
 void TextBasedEdit::transcribeNextRange()
 {
-    TextEditSession *session = firstClipSession();
-    if (!session || m_timelineQueue.isEmpty() || !m_timelineStt) {
+    TextSession *shown = m_timelinePanel->session();
+    if (!shown || !m_timelineStt) {
         return;
     }
-    const auto range = m_timelineQueue.first();
+    // Skip items whose clip left the transcript meanwhile
+    while (!m_timelineQueue.isEmpty() && !clipSessionFor(m_timelineQueue.current()->tag)) {
+        m_timelineQueue.finished();
+    }
+    if (m_timelineQueue.isEmpty()) {
+        return;
+    }
+    const auto item = *m_timelineQueue.current();
+    TextEditSession *clip = clipSessionFor(item.tag);
+    const auto range = item.range;
     const double fps = pCore->getCurrentFps();
-    const SpeechEngine engine = session->transcript().engine;
+    const SpeechEngine engine = m_timelineEngine;
     const QStringList models = m_timelineStt->getInstalledModels();
     QString model;
     QString language;
@@ -1993,7 +2031,7 @@ void TextBasedEdit::transcribeNextRange()
         model = models.contains(KdenliveSettings::vosk_text_model()) ? KdenliveSettings::vosk_text_model() : models.value(0);
         modelDir = m_timelineStt->modelFolder();
     }
-    const QStringList args = Transcript::jobArguments(engine, m_timelineStt->speechScript(), session->binClip()->url(), range.first / fps,
+    const QStringList args = Transcript::jobArguments(engine, m_timelineStt->speechScript(), clip->binClip()->url(), range.first / fps,
                                                       (range.second + 1) / fps, model, modelDir, language, m_timelineWav.fileName());
     m_timelineOutput.clear();
     if (m_timelineJob) {
@@ -2004,28 +2042,33 @@ void TextBasedEdit::transcribeNextRange()
     }
     m_timelineJob = std::make_unique<QProcess>(this);
     connect(m_timelineJob.get(), &QProcess::readyReadStandardOutput, this, [this]() { m_timelineOutput.append(m_timelineJob->readAllStandardOutput()); });
-    connect(m_timelineJob.get(), &QProcess::finished, this, [this, session, range, fps, engine](int code, QProcess::ExitStatus status) {
+    connect(m_timelineJob.get(), &QProcess::finished, this, [this, shown, item, fps, engine](int code, QProcess::ExitStatus status) {
         m_timelineWav.remove();
-        TextEditSession *current = firstClipSession();
-        if (!current || current != session) {
-            // Another clip is shown now: these words are not its words
-            m_timelineQueue.clear();
+        TextEditSession *current = m_timelinePanel->session() == shown ? clipSessionFor(item.tag) : nullptr;
+        if (!current) {
+            // Another clip or sequence is shown now: these words are not its words
+            m_timelineQueue.stop();
             return;
         }
         if (status == QProcess::CrashExit || code != 0) {
             m_timelinePanel->showMessage(i18n("Speech recognition failed."), KMessageWidget::Warning, m_logAction);
             m_errorString = QString::fromUtf8(m_timelineJob->readAllStandardError());
-            m_timelineQueue.clear();
+            m_timelineQueue.stop();
             return;
         }
         m_timelineOutput.append(m_timelineJob->readAllStandardOutput());
-        const double offset = range.first / fps;
+        const double offset = item.range.first / fps;
         const auto words = engine == SpeechEngine::Whisper ? Transcript::parseWhisper(QString::fromUtf8(m_timelineOutput), offset)
                                                            : Transcript::parseVoskOutput(m_timelineOutput, offset);
         current->transcript().engine = engine;
-        current->transcript().merge(words, range, fps);
+        current->transcript().merge(words, item.range, fps);
         current->transcript().save(current->binClip());
-        m_timelineQueue.removeFirst();
+        m_timelineQueue.finished();
+        if (auto *sequence = dynamic_cast<SequenceTextSession *>(shown)) {
+            // Other instances of the same bin clip read the new words
+            sequence->sync();
+            m_timelineQueue.rebuild(sequence);
+        }
         m_timelinePanel->refresh();
         if (m_timelineQueue.isEmpty()) {
             if (!Transcript::offerWhisperInstall(engine)) {
@@ -2036,7 +2079,9 @@ void TextBasedEdit::transcribeNextRange()
         }
     });
     if (!Transcript::offerWhisperInstall(engine)) {
-        m_timelinePanel->showMessage(i18n("Transcribing the clip…"), KMessageWidget::Information);
+        const bool sequence = dynamic_cast<SequenceTextSession *>(shown) != nullptr;
+        m_timelinePanel->showMessage(sequence ? m_timelineQueue.progressText() : i18n("Transcribing the clip…"), KMessageWidget::Information,
+                                     sequence ? m_stopTranscription : nullptr);
     }
     m_timelineJob->start(m_timelineStt->venvPythonExecs().python, args);
 }

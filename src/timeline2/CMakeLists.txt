@@ -13,6 +13,7 @@ set(kdenlive_SRCS
   timeline2/model/transcript.cpp
   timeline2/model/texteditsession.cpp
   timeline2/model/sequencetextsession.cpp
+  timeline2/model/transcriptionqueue.cpp
   timeline2/model/bleepsource.cpp
   timeline2/model/snapmodel.cpp
   timeline2/model/clipsnapmodel.cpp

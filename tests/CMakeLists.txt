@@ -51,6 +51,7 @@ set(KdenliveTest_SOURCES
     texteditsessiontest.cpp
     sequencetextsessiontest.cpp
     sequencetextpaneltest.cpp
+    transcriptionqueuetest.cpp
     timelinepreviewtest.cpp
     timelinepreviewtestb.cpp
     timelinetextpaneltest.cpp

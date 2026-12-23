@@ -7,6 +7,9 @@
 
 #include "ui_textbasededit_ui.h"
 
+#include "timeline2/model/transcript.hpp"
+#include "timeline2/model/transcriptionqueue.hpp"
+
 #include <QProcess>
 #include <QAction>
 #include <QTextEdit>
@@ -157,6 +160,8 @@ public:
     void timelineClosed(TimelineItemModel *timeline);
     /** @brief Stops the transcription and lets go of the timeline clip (the project is closing) */
     void closeTimelineSession();
+    /** @brief Queues clips added to the shown sequence that were never transcribed, and starts transcribing them */
+    void queueNewClips();
 
 public Q_SLOTS:
     void deleteItem();
@@ -216,7 +221,9 @@ private:
     QList<QWidget *> m_hiddenForTimeline;
     std::unique_ptr<QProcess> m_timelineJob;
     std::unique_ptr<SpeechToText> m_timelineStt;
-    QVector<QPair<int, int>> m_timelineQueue;
+    TranscriptionQueue m_timelineQueue;
+    SpeechEngine m_timelineEngine{SpeechEngine::None};
+    QAction *m_stopTranscription{nullptr};
     QByteArray m_timelineOutput;
     QTemporaryFile m_timelineWav;
     void setupTimelineMode();
@@ -226,8 +233,8 @@ private:
     void transcribeNextRange();
     /** @brief Stops the running transcription without running its finished handler */
     void stopTimelineJob();
-    /** @brief The first clip of the shown session (the shown clip in per-clip mode) */
-    TextEditSession *firstClipSession();
+    /** @brief The clip session of the shown transcript with group tag @p tag, nullptr if gone */
+    TextEditSession *clipSessionFor(const QString &tag);
     void applyFontSize();
     void enableEditActions(bool enable, bool enableStart = true);
     void buildWhisperModelsList(const QStringList whisperModels);
