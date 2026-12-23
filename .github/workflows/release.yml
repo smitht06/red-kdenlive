@@ -200,14 +200,18 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h /
 
-      # KDE's AlmaLinux 9 image (glibc 2.34), so the .deb runs on Ubuntu 22.04 and later.
+      # KDE's registry refuses GitHub's runners, so KDE's AlmaLinux 9 image (glibc 2.34, so
+      # the .deb runs on Ubuntu 22.04 and later) is built here from KDE's own recipe.
+      - name: Build image (KDE's AlmaLinux 9 recipe)
+        run: docker build -t editsyn-craft-alma9 packaging/ci/alma9
+
       # As the runner's user, so the host can read what it leaves in $RUNNER_TEMP/craft.
       - name: Build (KDE Craft, AlmaLinux 9)
         run: |
           mkdir -p "$RUNNER_TEMP/craft"
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/work/home \
             -v "$GITHUB_WORKSPACE:/src" -v "$RUNNER_TEMP/craft:/work" \
-            invent-registry.kde.org/sysadmin/ci-images/craft-appimage-alma9:latest \
+            editsyn-craft-alma9 \
             bash -c 'mkdir -p "$HOME" && git config --global --add safe.directory "*" && bash /src/packaging/ci/build-linux.sh /src /work'
 
       - name: Licences

@@ -9,8 +9,12 @@ release fails.
 `/release` cuts a stable tag `editsyn-vX.Y.Z` and `/prerelease` a release candidate
 `editsyn-vX.Y.ZrcN`. Pushing the tag runs `.github/workflows/release.yml`:
 
-1. `mac` (macOS 15) and `linux` (KDE's AlmaLinux 9 Craft image) build EditSyn with
-   KDE Craft from KDE's prebuilt cache, up to four hours each. Each first checks
+1. `mac` (macOS 15) and `linux` (AlmaLinux 9) build EditSyn with KDE Craft from KDE's
+   prebuilt cache, up to four hours each. The Linux job first builds KDE's AlmaLinux 9
+   Craft image from KDE's recipe, copied into `packaging/ci/alma9`: KDE's registry
+   refuses GitHub's runners. To follow a change KDE makes to it, copy their
+   `craft-appimage-alma9` Dockerfile and build.sh from invent.kde.org/sysadmin/ci-images
+   again. Each first checks
    that the tag matches `EDITSYN_VERSION` in CMakeLists.txt (step **Version**). On a
    tag, the Mac app and DMG are signed with the Developer ID and notarized by Apple.
 2. `smoke-mac` and `smoke-linux` install those packages (Linux in a clean Ubuntu

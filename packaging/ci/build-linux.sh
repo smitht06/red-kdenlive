@@ -2,8 +2,8 @@
 # Build EditSyn's Linux AppDir the way KDE's CI builds Kdenlive's AppImage: KDE Craft
 # with KDE's prebuilt cache, driven by CraftMaster and KDE's craft-ci config
 # (gitlab-templates/blocks/linux-base.yml), building this checkout through the
-# editsyn/editsyn blueprint. Runs inside KDE's AlmaLinux 9 image (glibc 2.34),
-# invent-registry.kde.org/sysadmin/ci-images/craft-appimage-alma9:latest.
+# editsyn/editsyn blueprint. Runs inside KDE's AlmaLinux 9 image (glibc 2.34), built
+# from KDE's recipe in packaging/ci/alma9 (KDE's registry refuses GitHub's runners).
 #
 #   packaging/ci/build-linux.sh SRC WORK
 #

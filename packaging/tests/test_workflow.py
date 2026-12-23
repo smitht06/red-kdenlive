@@ -109,7 +109,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(linux["runs-on"], "ubuntu-24.04")
         self.assertEqual(mac["timeout-minutes"], 240)
         self.assertEqual(linux["timeout-minutes"], 240)
-        self.assertIn("invent-registry.kde.org/sysadmin/ci-images/craft-appimage-alma9", all_text(linux))
+        # KDE's registry refuses GitHub's runners: the image is built from KDE's recipe, copied
+        # into packaging/ci/alma9, before the Craft build runs in it.
+        steps = linux["steps"]
+        image = index_of(steps, "docker build -t editsyn-craft-alma9 packaging/ci/alma9")
+        build = index_of(steps, "packaging/ci/build-linux.sh")
+        self.assertLess(image, build)
+        self.assertRegex(run_of(steps[build]), r"docker run [^\n]*\\\n(?:[^\n]*\\\n)*\s*editsyn-craft-alma9 \\")
+        self.assertNotIn("invent-registry.kde.org", WORKFLOW.read_text())
         self.assertIn("build_deb.py", all_text(linux))
         self.assertIn("--licences", all_text(linux))
         uploads = {job: [(s["with"]["name"], s.get("if")) for s in self.jobs[job]["steps"]
