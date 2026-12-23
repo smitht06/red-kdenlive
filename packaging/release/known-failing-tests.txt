@@ -1,0 +1,9 @@
+# Tests that already fail on the Mac before any EditSyn change, each with its reason.
+# /release lets these fail and stops on any other failure. It also stops when a test listed
+# here passes or no longer runs, so this list only ever shrinks: never add a test to get a
+# release out.
+#
+# Format: one `name  # reason` per line (the ctest name, then why it fails).
+
+keyframetest  # aborts in check_anim_identity (tests/keyframetest.cpp:74) on the Mac Craft MLT, before any EditSyn change
+titlertest  # rendered title pixels differ (tests/titlertest.cpp:2576) on macOS, before any EditSyn change
