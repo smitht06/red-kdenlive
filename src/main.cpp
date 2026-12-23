@@ -16,6 +16,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 // Required for MacOS definition of MLT_LC_NAME
 #include "lib/localeHandling.h"
 #include "render/renderrequest.h"
+#include "utils/appidentity.h"
 #include <config-kdenlive.h>
 #include <project/projectmanager.h>
 
@@ -290,8 +291,9 @@ int main(int argc, char *argv[])
     QString otherText = i18n("Please report bugs to <a href=\"%1\">%2</a>", QStringLiteral("https://bugs.kde.org/enter_bug.cgi?product=kdenlive"),
                              QStringLiteral("https://bugs.kde.org/"));
 
-    KAboutData aboutData(QByteArray("kdenlive"), QStringLiteral("EditSyn"), KDENLIVE_VERSION, i18n("An open source video editor based on Kdenlive."),
-                         KAboutLicense::GPL_V3, i18n("Copyright © 2007–2025 Kdenlive authors"), otherText, QStringLiteral("https://kdenlive.org"));
+    // EditSyn's version and app id; settings and data keep the kdenlive name
+    KAboutData aboutData = AppIdentity::aboutData();
+    aboutData.setOtherText(otherText);
     // main developers (alphabetical)
     aboutData.addAuthor(i18n("Jean-Baptiste Mardelle"), i18n("Core team member, main developer and maintainer, MLT, and KDE SC 4 / KF5 port"), QStringLiteral("jb@kdenlive.org"));
     // active developers with major involvement
@@ -315,16 +317,14 @@ int main(int argc, char *argv[])
     aboutData.addCredit(i18n("Massimo Stella"), i18n("Core team member, expert advice, testing"));
 
     aboutData.setTranslator(i18n("NAME OF TRANSLATORS"), i18n("EMAIL OF TRANSLATORS"));
-    aboutData.setOrganizationDomain(QByteArray("kde.org"));
 
-    aboutData.addComponent(aboutData.displayName(), QString(), KDENLIVE_FULL_VERSION_STRING, aboutData.homepage());
+    aboutData.addComponent(i18n("Kdenlive"), i18n("The video editor EditSyn is based on."), KDENLIVE_FULL_VERSION_STRING,
+                           QStringLiteral("https://kdenlive.org"));
 
     aboutData.addComponent(i18n("MLT"), i18n("Open source multimedia framework."), mlt_version_get_string(),
                            QStringLiteral("https://mltframework.org") /*, KAboutLicense::LGPL_V2_1*/);
     aboutData.addComponent(i18n("FFmpeg"), i18n("A complete, cross-platform solution to record, convert and stream audio and video."),
                            QString::fromLocal8Bit(av_version_info()), QStringLiteral("https://ffmpeg.org"));
-
-    aboutData.setDesktopFileName(QStringLiteral("org.kde.kdenlive"));
 
     // Set application data
     KAboutData::setApplicationData(aboutData);

@@ -17,6 +17,9 @@ import org.kde.ki18n
 Window {
     id: splash
     property string version
+    // EditSyn's own name and version, and the Kdenlive it is based on (set by splash.cpp)
+    property string editsynTitle
+    property string basedOn
     property var urls: []
     property var fileNames: []
     property var profileIds: []
@@ -232,25 +235,14 @@ Window {
                 verticalAlignment: Image.AlignTop
                 fillMode: Image.PreserveAspectCrop
 
+                // Credit to the editor EditSyn is built from
                 Text {
                     id: kdelabel
                     anchors.bottom: parent.bottom
                     anchors.right: parent.right
                     anchors.margins: 10
                     color: "#FFFFFF"
-                    text: KI18n.i18n("Made by KDE")
-                }
-
-                // Made By KDE
-                Image {
-                    id: kdelogo
-                    asynchronous: true
-                    anchors.verticalCenter: kdelabel.verticalCenter
-                    anchors.right: kdelabel.left
-                    height: kdelabel.height
-                    width: height
-                    source: "qrc:/pics/kde-logo.png"
-                    fillMode: Image.PreserveAspectFit
+                    text: KI18n.i18n("Based on Kdenlive")
                 }
             }
             // rounded corners for image
@@ -653,7 +645,7 @@ Window {
                     id: kdenliveid
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "EditSyn " + splash.version
+                    text: splash.editsynTitle + " – " + splash.basedOn
                 }
 
             }

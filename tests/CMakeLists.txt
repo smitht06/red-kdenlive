@@ -7,6 +7,7 @@ configure_file(tests_definitions.h.in tests_definitions.h)
 kde_enable_exceptions()
 
 set(KdenliveTest_SOURCES
+    appidentitytest.cpp
     avcurvetest.cpp
     audiocorrelationtest.cpp
     audiolevelstasktest.cpp
@@ -83,3 +84,12 @@ endforeach()
 
 target_sources(timelinepreviewtest PRIVATE timelinepreviewmonitor.cpp)
 target_sources(timelinepreviewtestb PRIVATE timelinepreviewmonitor.cpp)
+
+# EDITSYN_VERSION and KDENLIVE_VERSION come from the generated config-kdenlive.h
+target_include_directories(appidentitytest PRIVATE ${CMAKE_BINARY_DIR})
+
+if(APPLE)
+    # RP-29: the built bundle carries EditSyn's own identifier, so macOS keeps it apart from a real Kdenlive
+    add_test(NAME bundleidtest COMMAND plutil -extract CFBundleIdentifier raw $<TARGET_BUNDLE_CONTENT_DIR:kdenlive>/Info.plist)
+    set_tests_properties(bundleidtest PROPERTIES PASS_REGULAR_EXPRESSION "io\\.github\\.smitht06\\.EditSyn")
+endif()

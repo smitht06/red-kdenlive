@@ -21,6 +21,9 @@ Window {
     flags: crashRecovery ? Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint : Qt.SplashScreen | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
     property int timeoutInterval: 5000
     property string version
+    // EditSyn's own name and version, and the Kdenlive it is based on (set by splash.cpp)
+    property string editsynTitle
+    property string basedOn
     property bool crashRecovery: false
     property bool wasUpgraded: false
     signal timeout
@@ -104,23 +107,13 @@ Window {
                 source: "qrc:/pics/splash-background.webp"
                 verticalAlignment: Image.AlignTop
                 fillMode: Image.PreserveAspectCrop
-                // Made By KDE
-                Image {
-                    id: kdelogo
-                    asynchronous: true
+                // Credit to the editor EditSyn is built from
+                Label {
+                    id: kdelabel
                     anchors.top: parent.top
                     anchors.left: parent.left
                     anchors.margins: 10
-                    height: kdelabel.height
-                    width: height
-                    source: "qrc:/pics/kde-logo.png"
-                    fillMode: Image.PreserveAspectFit
-                }
-                Label {
-                    id: kdelabel
-                    anchors.verticalCenter: kdelogo.verticalCenter
-                    anchors.left: kdelogo.right
-                    text: KI18n.i18n("Made by KDE")
+                    text: KI18n.i18n("Based on Kdenlive")
                     color: "#ffffff"
                 }
             }
@@ -148,7 +141,7 @@ Window {
             anchors.right: buttonBar.right
             anchors.rightMargin: 10
             anchors.verticalCenter: buttonBar.verticalCenter
-            text: "EditSyn " + splash.version
+            text: splash.editsynTitle + " – " + splash.basedOn
         }
         MouseArea {
             anchors.fill: parent

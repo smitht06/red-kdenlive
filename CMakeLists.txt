@@ -13,6 +13,11 @@ set (RELEASE_SERVICE_VERSION_MICRO "0")
 
 set(KDENLIVE_VERSION "${RELEASE_SERVICE_VERSION_MAJOR}.${RELEASE_SERVICE_VERSION_MINOR}.${RELEASE_SERVICE_VERSION_MICRO}")
 
+# EditSyn's own version; packaging/release/release_tools.py set-version rewrites this line.
+set(EDITSYN_VERSION "0.1.0")
+# Its X.Y.Z part, for bundle fields that take numbers only (a release candidate 0.1.1rc1 gives 0.1.1)
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" EDITSYN_VERSION_NUMBER "${EDITSYN_VERSION}")
+
 project(Kdenlive VERSION ${KDENLIVE_VERSION})
 
 include(FeatureSummary)

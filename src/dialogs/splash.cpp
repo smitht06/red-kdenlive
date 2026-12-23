@@ -7,6 +7,7 @@
 #include "core.h"
 #include "kdenlivesettings.h"
 #include "project/projectmanager.h"
+#include "utils/appidentity.h"
 #include <QDebug>
 #include <QFileInfo>
 
@@ -44,7 +45,10 @@ Splash::Splash(const QString version, const QStringList urls, const QStringList 
 
     if (showWelcome) {
         bool isPalFps = ProjectManager::getDefaultProjectFormat().endsWith(QLatin1String("_25"));
+        // "version" stays the Kdenlive version: the upgrade check and the kdenlive.org links use it
         m_engine->setInitialProperties({{"version", version},
+                                        {"editsynTitle", AppIdentity::title()},
+                                        {"basedOn", AppIdentity::basedOn()},
                                         {"fileNames", fileNames},
                                         {"urls", urls},
                                         {"profileIds", profileIds},
@@ -54,7 +58,11 @@ Splash::Splash(const QString version, const QStringList urls, const QStringList 
                                         {"crashRecovery", m_hasCrashRecovery},
                                         {"wasUpgraded", m_wasUpgraded}});
     } else {
-        m_engine->setInitialProperties({{"version", version}, {"crashRecovery", m_hasCrashRecovery}, {"wasUpgraded", m_wasUpgraded}});
+        m_engine->setInitialProperties({{"version", version},
+                                        {"editsynTitle", AppIdentity::title()},
+                                        {"basedOn", AppIdentity::basedOn()},
+                                        {"crashRecovery", m_hasCrashRecovery},
+                                        {"wasUpgraded", m_wasUpgraded}});
     }
     m_engine->load(showWelcome ? QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/Splash.qml"))
                                : QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/Simplesplash.qml")));

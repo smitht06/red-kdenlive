@@ -3,6 +3,7 @@
 
 set(kdenlive_SRCS
   ${kdenlive_SRCS}
+  utils/appidentity.cpp
   utils/clipboardproxy.cpp
   utils/colortools.cpp
   utils/devices.cpp
