@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 
@@ -81,6 +82,10 @@ def run_cli(repo: Repo, *args: str) -> tuple[int, str]:
 
 class TempRepoTest(unittest.TestCase):
     def setUp(self):
+        # The module's own git calls (merges included) must not see the user's git config either.
+        env = mock.patch.dict(os.environ, GIT_ENV)
+        env.start()
+        self.addCleanup(env.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.repo = Repo(Path(self._tmp.name))
         self.c = kdenlive_line(self.repo)
@@ -120,6 +125,120 @@ class StableBaseTest(TempRepoTest):
     def test_rp34_a_beta_never_counts_as_the_version(self):
         with self.assertRaises(ValueError):
             kdenlive_updates.kdenlive_version("v26.11.90", self.repo.path)
+
+
+def release(repo: Repo, tag: str, base: str, path: str = None, text: str = None) -> str:
+    """A stable bugfix release: one commit on a release branch from `base`, tagged `tag`.
+    Returns that commit; the checkout is left where it was."""
+    back = repo.git("rev-parse", "--abbrev-ref", "HEAD")
+    repo.git("checkout", "-q", "--detach", base)
+    commit = repo.commit(f"release {tag}", path, text)
+    repo.tag(tag)
+    repo.git("checkout", "-q", back)
+    return commit
+
+
+UPDATE_TAGS = ["v26.11.90", "v26.12.0", "v26.12.1", "v26.12.2", "v27.03.80", "v27.03.90", "v27.04.0"]
+
+
+class PlanTest(unittest.TestCase):
+    def test_rp36_bugfix_proposed(self):
+        updates = kdenlive_updates.plan_updates("v26.12.0", ["v26.11.90", "v26.12.0", "v26.12.1"])
+        self.assertEqual(updates, [kdenlive_updates.Update("26.12", "v26.12.1", False)])
+        self.assertEqual(updates[0].branch, "kdenlive-update/26.12")
+        self.assertEqual(updates[0].title, "Update Kdenlive to 26.12.1")
+
+    def test_rp37_newest_of_the_line(self):
+        updates = kdenlive_updates.plan_updates("v26.12.0", ["v26.12.0", "v26.12.1", "v26.12.2"])
+        self.assertEqual(updates, [kdenlive_updates.Update("26.12", "v26.12.2", False)])
+
+    def test_rp38_major_separate(self):
+        updates = kdenlive_updates.plan_updates("v26.12.1", UPDATE_TAGS)
+        self.assertEqual(
+            updates,
+            [kdenlive_updates.Update("26.12", "v26.12.2", False), kdenlive_updates.Update("27.04", "v27.04.0", True)],
+        )
+        self.assertEqual(updates[1].branch, "kdenlive-update/27.04")
+        self.assertEqual(updates[1].title, "Major update: Kdenlive 27.04.0")
+
+    def test_rp40_betas_and_dev_ignored(self):
+        tags = ["v26.11.90", "v26.12.0", "v27.03.70", "v27.03.80", "v27.03.90"]
+        self.assertEqual(kdenlive_updates.plan_updates("v26.12.0", tags), [])
+        # Older lines never come back either.
+        self.assertEqual(kdenlive_updates.plan_updates("v26.12.0", ["v26.08.3", "v26.12.0"]), [])
+
+    def test_rp46_pr_body_says_merge_commit(self):
+        body = kdenlive_updates.pr_body(
+            kdenlive_updates.Update("26.12", "v26.12.1", False), "v26.12.0", "https://example.invalid/run/1"
+        )
+        self.assertIn("Create a merge commit", body)
+        self.assertIn("never squash or rebase", body)
+        self.assertIn("https://github.com/KDE/kdenlive/compare/v26.12.0...v26.12.1", body)
+        self.assertIn("https://example.invalid/run/1", body)
+        self.assertIn("Kdenlive 26.12.1", body)
+
+
+class UpdateRepoTest(TempRepoTest):
+    def setUp(self):
+        super().setUp()
+        fork(self.repo, "master", "v26.12.0")
+
+    def test_rp40_plan_on_a_repository_with_betas(self):
+        code, out = run_cli(self.repo, "plan", "--json")
+        self.assertEqual((code, out.strip()), (0, "[]"))
+
+    def test_rp41_pending_reports(self):
+        release(self.repo, "v26.12.1", "v26.12.0")
+        code, out = run_cli(self.repo, "pending")
+        self.assertEqual(code, 0)
+        self.assertIn("Kdenlive 26.12.1 is out; EditSyn is on 26.12.0", out)
+        code, out = run_cli(self.repo, "plan", "--json")
+        self.assertIn('"branch": "kdenlive-update/26.12"', out)
+
+    def test_rp42_clean_merge_commits(self):
+        tagged = release(self.repo, "v26.12.1", "v26.12.0")
+        self.assertEqual(kdenlive_updates.merge_release("v26.12.1", self.repo.path), [])
+        self.assertEqual(self.repo.git("rev-parse", "HEAD^2"), tagged)
+        self.assertEqual(self.repo.git("log", "-1", "--format=%s"), "Merge Kdenlive v26.12.1")
+        self.assertEqual(kdenlive_updates.kdenlive_version("HEAD", self.repo.path), "v26.12.1")
+
+    def test_rp39_conflict_reported(self):
+        self.repo.commit("editsyn main", "src/main.cpp", "EditSyn's main\n")
+        before = self.repo.git("rev-parse", "HEAD")
+        release(self.repo, "v26.12.1", "v26.12.0", "src/main.cpp", "Kdenlive 26.12.1's main\n")
+        self.assertEqual(kdenlive_updates.merge_release("v26.12.1", self.repo.path), ["src/main.cpp"])
+        self.assertEqual(self.repo.git("rev-parse", "HEAD"), before)
+        self.assertTrue((self.repo.path / ".git" / "MERGE_HEAD").exists())
+        body = kdenlive_updates.issue_body("v26.12.1", ["src/main.cpp"])
+        self.assertIn("Kdenlive 26.12.1", body)
+        self.assertIn("src/main.cpp", body)
+        self.repo.git("merge", "--abort")
+        code, out = run_cli(self.repo, "merge", "v26.12.1")
+        self.assertEqual(code, 2)
+        self.assertIn("src/main.cpp", out)
+
+    def test_rp43_new_kdenlive_needs_prerelease(self):
+        self.assertIsNotNone(kdenlive_updates.needs_prerelease(self.repo.path))  # no EditSyn release yet
+        self.repo.tag("editsyn-v0.1.0")
+        self.assertIsNone(kdenlive_updates.needs_prerelease(self.repo.path))
+        release(self.repo, "v26.12.1", "v26.12.0")
+        kdenlive_updates.merge_release("v26.12.1", self.repo.path)
+        self.assertEqual(
+            kdenlive_updates.needs_prerelease(self.repo.path),
+            "EditSyn now carries Kdenlive 26.12.1, which no EditSyn release has carried yet: "
+            "run /prerelease first, or say to release anyway.",
+        )
+        code, _ = run_cli(self.repo, "needs-prerelease")
+        self.assertEqual(code, 1)
+
+    def test_rp44_after_rc_no_prerelease_needed(self):
+        self.repo.tag("editsyn-v0.1.0")
+        release(self.repo, "v26.12.1", "v26.12.0")
+        kdenlive_updates.merge_release("v26.12.1", self.repo.path)
+        self.repo.tag("editsyn-v0.1.1rc1")
+        self.assertIsNone(kdenlive_updates.needs_prerelease(self.repo.path))
+        code, _ = run_cli(self.repo, "needs-prerelease")
+        self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":
