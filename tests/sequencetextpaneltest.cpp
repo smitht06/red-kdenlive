@@ -9,6 +9,7 @@
 #include "dialogs/timelinetextpanel.h"
 #include "timeline2/model/sequencetextsession.hpp"
 #include "timeline2/model/texteditsession.hpp"
+#include "timeline2/model/timelinefunctions.hpp"
 
 #include <KActionCollection>
 #include <KLocalizedString>
@@ -171,4 +172,21 @@ TEST_CASE("SQ-13 a stopped or failed transcription does not restart when the seq
     QTimer::singleShot(800, &loop, &QEventLoop::quit);
     loop.exec();
     CHECK(panel->message()->text() == QLatin1String("sentinel"));
+}
+
+TEST_CASE("Untranscribed pieces with empty timeline between them show one Not transcribed line", "[sequencetext]")
+{
+    SequenceFixture f;
+    const QString bin = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 400);
+    const int track = f.audioTracks.at(0);
+    f.insertAudio(bin, track, 0, 400);
+    for (int pos : {300, 200, 100}) {
+        REQUIRE(TimelineFunctions::requestClipCut(f.timeline, f.timeline->getClipByPosition(track, pos), pos));
+    }
+    for (int pos : {100, 300}) {
+        REQUIRE(f.timeline->requestItemDeletion(f.timeline->getClipByPosition(track, pos)));
+    }
+    TimelineTextPanel panel;
+    panel.setSession(std::make_unique<SequenceTextSession>(f.timeline));
+    CHECK(panel.view()->toPlainText().count(i18n("[Not transcribed – click to transcribe]")) == 1);
 }

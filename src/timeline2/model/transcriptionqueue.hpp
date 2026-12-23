@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <QMap>
 #include <QPair>
 #include <QString>
 #include <QVector>
@@ -37,12 +38,20 @@ public:
     void finished();
     /** @brief Drops every item */
     void stop();
-    /** @brief "Transcribing clip 1 of 3…" */
+    /** @brief "Transcribing clip 1 of 3…", with the part while the clip has several runs */
     QString progressText() const;
+    /** @brief Pieces of one file closer than this are transcribed in one run, the gap included */
+    static constexpr double bridgeSeconds = 30.;
+    /** @brief The longest run, so progress shows and Stop loses little */
+    static constexpr double longestRunSeconds = 600.;
+    /** @brief @p ranges (source frames, ends included) as runs: joined across gaps shorter than @p bridge, none longer than @p longest */
+    static QVector<QPair<int, int>> runs(QVector<QPair<int, int>> ranges, int bridge, int longest);
 
 private:
     QVector<Item> m_items;
     const TimelineItemModel *m_timeline{nullptr};
     /** @brief Clips finished since the queue was last empty */
     QVector<QString> m_doneTags;
+    /** @brief Runs finished per clip since the queue was last empty */
+    QMap<QString, int> m_partsDone;
 };

@@ -372,8 +372,15 @@ void TimelineTextPanel::refresh()
         }
         firstBlock = false;
     };
+    // True while the last line written is a "Not transcribed" one: back-to-back parts share it
+    bool gapShown = false;
     const auto insertGapsBefore = [&](int frame) {
         while (gapIndex < gaps.size() && gaps.at(gapIndex).first <= frame) {
+            if (gapShown) {
+                ++gapIndex;
+                continue;
+            }
+            gapShown = true;
             newBlock();
             const int from = cursor.position();
             cursor.insertText(i18n("[Not transcribed – click to transcribe]"), untranscribed);
@@ -389,6 +396,7 @@ void TimelineTextPanel::refresh()
         }
     };
     const auto insertDivider = [&](const ClipDivider &d) {
+        gapShown = false;
         newBlock();
         const int from = cursor.position();
         cursor.insertText(d.transcribable ? d.name : i18n("%1 – cannot be transcribed", d.name), dividerFormat);
@@ -420,6 +428,7 @@ void TimelineTextPanel::refresh()
         } else if (Transcript::isFiller(m_session->wordOf(v).text)) {
             format = filler;
         }
+        gapShown = false;
         const int from = cursor.position();
         cursor.insertText(m_session->wordOf(v).text, format);
         m_ranges << WordRange{from, cursor.position()};
