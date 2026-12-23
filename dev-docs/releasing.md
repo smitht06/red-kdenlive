@@ -184,6 +184,9 @@ A week with nothing new leaves the branch, its pull request and its last build
 alone. To build the branch again, delete it (its pull request closes) and run the
 workflow by hand.
 
+You can push a fix to an update branch. The workflow then leaves that branch alone,
+with a warning in its run, until you merge its pull request or delete the branch.
+
 If a run fails at the push with "refusing to allow a GitHub App to create or update
 workflow", master's workflow files changed since the branch was last pushed, and
 GitHub won't let the workflow's token push that. Delete the branch

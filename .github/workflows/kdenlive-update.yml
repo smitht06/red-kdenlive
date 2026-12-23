@@ -102,6 +102,16 @@ jobs:
               continue
             fi
 
+            # A fix a developer pushed to the branch: a fresh merge would force-push over it.
+            if git rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then
+              hand=$(python3 packaging/release/kdenlive_updates.py hand-commits "origin/$branch" --base origin/master)
+              if [ -n "$hand" ]; then
+                echo "$hand"
+                echo "::warning title=$branch left alone::it holds commits this workflow didn't make; merge its pull request or delete the branch to get a fresh update"
+                continue
+              fi
+            fi
+
             body=$(python3 packaging/release/kdenlive_updates.py pr-body "$line" "$tag" "$RUN_URL" --from origin/master)
             # GitHub refuses a GITHUB_TOKEN push that changes workflow files, which a force
             # push can when master's workflows changed since the branch was last pushed.

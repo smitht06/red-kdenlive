@@ -18,6 +18,7 @@ Usage::
     kdenlive_updates.py needs-prerelease         # exit 1 when no EditSyn release carried HEAD's Kdenlive yet
     kdenlive_updates.py pr-body LINE TAG RUN_URL [--from REV]   # the update pull request's description
     kdenlive_updates.py issue-body TAG FILE...                  # the conflict issue's description
+    kdenlive_updates.py hand-commits REV --base REV             # REV's commits the workflow didn't make
 
 Every command takes --repo PATH (default: this checkout).
 """
@@ -135,6 +136,18 @@ def plan_updates(current: str, tags: list[str]) -> list[Update]:
     return [Update(_line(newest[line]), newest[line], line != now[:2]) for line in sorted(newest)]
 
 
+# The identity the kdenlive-update workflow commits its merges as.
+BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
+
+
+def hand_commits(rev: str, base: str, repo: Path = ROOT) -> list[str]:
+    """Commits of `rev` that neither `base` nor a Kdenlive release tag holds and that the
+    kdenlive-update workflow didn't make: a developer's own work on an update branch, which the
+    workflow's next force push must not drop. Newest first."""
+    out = _git(repo, "log", "--format=%H %ae", rev, "--not", base, "--glob=refs/tags/v*")
+    return [sha for sha, email in (line.split(" ", 1) for line in out.splitlines()) if email != BOT_EMAIL]
+
+
 def merge_release(tag: str, repo: Path = ROOT) -> list[str]:
     """Merge the Kdenlive release `tag` into the checked-out branch with a merge commit.
     Returns [] once it is committed; on conflicts returns the conflicting paths and leaves the
@@ -214,6 +227,9 @@ def main(argv: list[str] | None = None) -> int:
     ib = sub.add_parser("issue-body")
     ib.add_argument("tag")
     ib.add_argument("files", nargs="+")
+    hc = sub.add_parser("hand-commits")
+    hc.add_argument("rev")
+    hc.add_argument("--base", required=True, help="the branch the update merges into, e.g. origin/master")
     args = parser.parse_args(argv)
 
     try:
@@ -264,6 +280,9 @@ def main(argv: list[str] | None = None) -> int:
             print(pr_body(Update(args.line, args.tag, args.line != _line(current)), current, args.run_url), end="")
         elif args.cmd == "issue-body":
             print(issue_body(args.tag, args.files), end="")
+        elif args.cmd == "hand-commits":
+            for commit in hand_commits(args.rev, args.base, args.repo):
+                print(_git(args.repo, "log", "-1", "--format=%h %an: %s", commit).strip())
     except (ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         detail = getattr(exc, "stderr", None) or exc
         print(f"error: {str(detail).strip()}", file=sys.stderr)

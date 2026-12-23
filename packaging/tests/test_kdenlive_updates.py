@@ -202,6 +202,26 @@ class UpdateRepoTest(TempRepoTest):
         self.assertEqual(self.repo.git("log", "-1", "--format=%s"), "Merge Kdenlive v26.12.1")
         self.assertEqual(kdenlive_updates.kdenlive_version("HEAD", self.repo.path), "v26.12.1")
 
+    def test_rp37_hand_commits_on_an_update_branch(self):
+        # The workflow's own merge never counts; a fix a developer pushed to the branch does,
+        # so the next weekly run leaves the branch alone instead of force-pushing over it.
+        release(self.repo, "v26.12.1", "v26.12.0")
+        self.repo.git("checkout", "-q", "-b", "kdenlive-update/26.12", "master")
+        bot = {"GIT_AUTHOR_NAME": "github-actions[bot]", "GIT_AUTHOR_EMAIL": kdenlive_updates.BOT_EMAIL,
+               "GIT_COMMITTER_NAME": "github-actions[bot]", "GIT_COMMITTER_EMAIL": kdenlive_updates.BOT_EMAIL}
+        with mock.patch.dict(os.environ, bot):
+            self.assertEqual(kdenlive_updates.merge_release("v26.12.1", self.repo.path), [])
+        branch = "kdenlive-update/26.12"
+        self.assertEqual(kdenlive_updates.hand_commits(branch, "master", self.repo.path), [])
+        self.assertEqual(run_cli(self.repo, "hand-commits", branch, "--base", "master"), (0, ""))
+
+        fix = self.repo.commit("fix the update's build")
+        self.assertEqual(kdenlive_updates.hand_commits(branch, "master", self.repo.path), [fix])
+        code, out = run_cli(self.repo, "hand-commits", branch, "--base", "master")
+        self.assertEqual(code, 0)
+        self.assertIn("fix the update's build", out)
+        self.assertNotIn("release v26.12.1", out)  # Kdenlive's own commits are never a developer's
+
     def test_rp39_conflict_reported(self):
         self.repo.commit("editsyn main", "src/main.cpp", "EditSyn's main\n")
         before = self.repo.git("rev-parse", "HEAD")

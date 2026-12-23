@@ -266,7 +266,8 @@ jobs:
           python3 packaging/release/smoke.py --app /Applications/EditSyn.app/Contents/MacOS/EditSyn \
             --version "$V" --project tests/dataset/test-mix.kdenlive --work "$RUNNER_TEMP/smoke" --ffprobe "$FFPROBE"
 
-  # The .deb on a clean Ubuntu 22.04, installed next to Ubuntu's own Kdenlive.
+  # The .deb on a clean Ubuntu 22.04: alone first, so Ubuntu's Kdenlive can't supply a library
+  # the Depends line misses, then next to Ubuntu's own Kdenlive.
   smoke-linux:
     needs: linux
     runs-on: ubuntu-24.04
@@ -289,21 +290,23 @@ jobs:
           path: dist
 
       # A user with a kdenliverc of their own, which no package step may touch.
-      - name: Install next to Kdenlive
+      - name: Install EditSyn alone
         run: |
           useradd -m smoke
           install -d -o smoke -g smoke /home/smoke/.config
           printf '[EditSyn smoke test]\nkeep=yes\n' > /home/smoke/.config/kdenliverc
           chown smoke:smoke /home/smoke/.config/kdenliverc
           apt-get update
-          apt-get install -y --no-install-recommends python3 kdenlive ./dist/editsyn-*-linux-x86_64.deb
+          apt-get install -y --no-install-recommends python3 ./dist/editsyn-*-linux-x86_64.deb
           test -f /opt/editsyn/licences/THIRD-PARTY-NOTICES.txt
 
       # A library the bundle leaves to the system that the Depends line does not pull in.
+      # sed -n, not grep: under the step's pipefail, grep finding nothing (the healthy case)
+      # would fail the step.
       - name: No missing system library
         run: |
           missing=$(find /opt/editsyn -type f \( -name '*.so' -o -name '*.so.*' -o -perm -u+x \) | while read -r f; do
-            ldd "$f" 2>/dev/null | grep "not found" | sed "s|^|$f: |"
+            ldd "$f" 2>/dev/null | sed -n "/not found/s|^|$f: |p"
           done)
           if [ -n "$missing" ]; then
             echo "$missing"
@@ -320,6 +323,15 @@ jobs:
           runuser -u smoke -- env HOME=/home/smoke XDG_CONFIG_HOME=/home/smoke/.config \
             python3 packaging/release/smoke.py --app /usr/bin/editsyn --version "$V" \
             --project /home/smoke/test-mix.kdenlive --work /home/smoke/smoke --ffprobe "$FFPROBE"
+
+      # dpkg refuses a file two packages share, whichever comes second: Kdenlive after EditSyn,
+      # then EditSyn again over an installed Kdenlive (RP-7).
+      - name: Install next to Kdenlive
+        run: |
+          apt-get install -y --no-install-recommends kdenlive
+          apt-get install -y --reinstall ./dist/editsyn-*-linux-x86_64.deb
+          test -x /usr/bin/kdenlive
+          test -x /usr/bin/editsyn
 
       - name: Purging keeps the user's settings
         run: |

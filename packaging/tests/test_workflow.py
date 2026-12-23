@@ -3,7 +3,11 @@
 """The structure of .github/workflows/release.yml. GitHub only runs the workflow once it is
 on the default branch, so these tests are what checks it before its first run."""
 
+import os
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,6 +30,9 @@ PINNED = {
 
 
 UPDATE_WORKFLOW = ROOT / ".github" / "workflows" / "kdenlive-update.yml"
+
+sys.path.insert(0, str(ROOT / "packaging" / "release"))
+import kdenlive_updates  # noqa: E402
 
 
 def load(path=WORKFLOW):
@@ -128,8 +135,18 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(container if isinstance(container, str) else container["image"], "ubuntu:22.04")
         self.assertEqual(downloads(linux), ["linux-deb"])
         text = all_text(linux)
-        self.assertRegex(text, r"apt-get install -y[^\n]* kdenlive [^\n]*\./[^\n]*\.deb")
-        self.assertIn("smoke.py", text)
+        # EditSyn alone first, so Ubuntu's Kdenlive (and the libraries it pulls in) can't hide a
+        # library the Depends line misses; then Kdenlive, then EditSyn again on top of it (RP-7).
+        alone = re.search(r"apt-get install -y[^\n]*\./dist/editsyn-[^\n]*\.deb", text)
+        self.assertIsNotNone(alone)
+        self.assertNotIn("kdenlive", alone.group(0))
+        kdenlive = text.index("apt-get install -y --no-install-recommends kdenlive")
+        again = text.index("apt-get install -y --reinstall ./dist/editsyn-")
+        self.assertLess(alone.start(), text.index("ldd "))
+        self.assertLess(text.index("ldd "), kdenlive)
+        self.assertLess(text.index("smoke.py"), kdenlive)
+        self.assertLess(kdenlive, again)
+        self.assertLess(again, text.index("apt-get purge -y editsyn"))
         self.assertRegex(text, r"ldd[^\n]*")
         self.assertIn("not found", text)
         self.assertIn("/opt/editsyn", text)
@@ -142,6 +159,36 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn("THIRD-PARTY-NOTICES.txt", all_text(job))
             self.assertIn("tests/dataset/test-mix.kdenlive", all_text(job))
             self.assertIn("-name ffprobe -type f", all_text(job))
+
+    def test_rp8_ldd_check_runs(self):
+        # Run the step itself, as GitHub runs a bash step (-e and pipefail), with a stand-in ldd
+        # and a stand-in /opt/editsyn: a healthy bundle passes, a missing library fails.
+        steps = self.jobs["smoke-linux"]["steps"]
+        script = run_of(steps[index_of(steps, "ldd ")])
+        for missing in ("", "libfoo.so.1"):
+            with self.subTest(missing=missing or "none"), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                (tmp / "opt" / "lib").mkdir(parents=True)
+                (tmp / "opt" / "lib" / "libeditsyn.so.1").write_text("")
+                (tmp / "bin").mkdir()
+                ldd = tmp / "bin" / "ldd"
+                ldd.write_text(
+                    "#!/bin/sh\n"
+                    "printf '\\tlibc.so.6 => /lib/libc.so.6 (0x1)\\n'\n"
+                    f"[ -z '{missing}' ] || printf '\\t{missing} => not found\\n'\n"
+                )
+                ldd.chmod(0o755)
+                result = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+                     script.replace("/opt/editsyn", str(tmp / "opt"))],
+                    env={**os.environ, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}"},
+                    capture_output=True, text=True)
+                if missing:
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"libeditsyn.so.1: \t{missing} => not found", result.stdout)
+                    self.assertIn("::error", result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_rp1_rp11_release_job(self):
         release = self.jobs["release"]
@@ -262,6 +309,15 @@ class KdenliveUpdateWorkflowTest(unittest.TestCase):
             self.assertNotIn("master", push)
         self.assertNotIn("gh pr merge", self.text)
         self.assertNotIn("--auto", self.text)
+
+    def test_rp37_hand_commits_left_alone(self):
+        # A fix a developer pushed to an update branch is never force-pushed over.
+        check = self.update.index('kdenlive_updates.py hand-commits "origin/$branch" --base origin/master')
+        push = self.update.index('git push --force origin "HEAD:refs/heads/$branch"')
+        self.assertLess(check, push)
+        self.assertIn("continue", self.update[check:push])
+        self.assertIn("::warning", self.update[check:push])
+        self.assertIn(f'git config user.email "{kdenlive_updates.BOT_EMAIL}"', self.update)
 
     def test_gh_aims_at_this_repository(self):
         # in a fork gh may pick the parent repository: pull requests and issues stay here
