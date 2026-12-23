@@ -34,6 +34,10 @@ export LANG=en_US.UTF-8
 export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0=url.https://github.com/KDE/.insteadOf
 export GIT_CONFIG_VALUE_0=https://invent.kde.org/packaging/
+# appimagetool checks the AppStream metadata with appstreamcli, which also fetches every link
+# in it; the invent.kde.org ones answer this runner 403 and would fail the package step.
+# AS_VALIDATE_NONET skips only the link checks; the rest of the metadata is still checked.
+export AS_VALIDATE_NONET=1
 
 clone_pinned() { # URL DIR REV
     if [ ! -d "$2/.git" ]; then

@@ -56,6 +56,18 @@ class CraftConfigTest(unittest.TestCase):
             self.assertEqual(url, f"https://github.com/KDE/{name}.git")
 
 
+class LinuxPackageTest(unittest.TestCase):
+    def test_appstream_check_skips_links(self):
+        """appimagetool checks the AppStream metadata with appstreamcli, which by default fetches
+        every link in it; invent.kde.org answers GitHub's runners 403, so the package step failed
+        (run 51398201823). AS_VALIDATE_NONET (appstream 0.16.1, AlmaLinux 9's) skips only the
+        link checks."""
+        text = SCRIPTS[1].read_text()
+        export = re.search(r"^export AS_VALIDATE_NONET=1$", text, re.M)
+        self.assertIsNotNone(export, "build-linux.sh does not export AS_VALIDATE_NONET=1")
+        self.assertLess(export.start(), text.index("craftmaster -c --package"))
+
+
 class CheckSourcesTest(unittest.TestCase):
     def run_check(self, refuse: str = "") -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as tmp:
