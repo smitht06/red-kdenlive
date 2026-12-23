@@ -456,6 +456,7 @@ void TimelineTabs::populateActions(KActionCollection *actions)
     bind(QStringLiteral("edit_item_speed"), [](TimelineController *controller) { controller->changeItemSpeed(-1, -1); });
     bind(QStringLiteral("detect_silence"), [](TimelineController *controller) { controller->detectSilence(); });
     bind(QStringLiteral("edit_by_text"), [](TimelineController *controller) { controller->editByText(); });
+    bind(QStringLiteral("edit_sequence_by_text"), [](TimelineController *controller) { controller->editSequenceByText(); });
     bind(QStringLiteral("edit_item_remap"), [](TimelineController *controller) { controller->remapItemTime(-1); });
     bind(QStringLiteral("resize_timeline_clip_start"),
          [](TimelineController *controller) { controller->setInPoint(pCore->activeTool() == ToolType::RippleTool); });

@@ -154,6 +154,8 @@ public:
     void openClip(std::shared_ptr<ProjectClip>);
     /** @brief Shows timeline clip @p clipId of @p timeline in timeline mode */
     void openTimelineClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId);
+    /** @brief Shows the whole of @p timeline in sequence mode and transcribes the clips never transcribed */
+    void openSequence(const std::shared_ptr<TimelineItemModel> &timeline);
     /** @brief The active sequence changed: the load button follows its selection */
     void timelineActivated(const std::shared_ptr<TimelineItemModel> &timeline);
     /** @brief Lets go of the timeline clip if it belongs to @p timeline, which is closing */
@@ -224,6 +226,8 @@ private:
     TranscriptionQueue m_timelineQueue;
     SpeechEngine m_timelineEngine{SpeechEngine::None};
     QAction *m_stopTranscription{nullptr};
+    QMetaObject::Connection m_newClipsConnection;
+    QTimer m_newClipsTimer;
     QByteArray m_timelineOutput;
     QTemporaryFile m_timelineWav;
     void setupTimelineMode();

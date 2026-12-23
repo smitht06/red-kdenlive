@@ -1838,6 +1838,14 @@ void TextBasedEdit::setupTimelineMode()
         }
         openTimelineClip(current->model(), clipId);
     });
+    connect(m_timelinePanel, &TimelineTextPanel::wholeSequenceRequested, this, [this]() {
+        if (const auto timeline = m_timelinePanel->followedTimeline()) {
+            openSequence(timeline);
+        }
+    });
+    m_newClipsTimer.setSingleShot(true);
+    m_newClipsTimer.setInterval(500);
+    connect(&m_newClipsTimer, &QTimer::timeout, this, &TextBasedEdit::queueNewClips);
     connect(m_timelinePanel, &TimelineTextPanel::seekRequested, this, [](int frame) {
         if (Monitor *monitor = pCore->monitorManager() ? pCore->getMonitor(Kdenlive::ProjectMonitor) : nullptr) {
             monitor->requestSeek(frame);
@@ -1889,6 +1897,7 @@ void TextBasedEdit::stopTimelineJob()
 void TextBasedEdit::closeTimelineSession()
 {
     stopTimelineJob();
+    disconnect(m_newClipsConnection);
     if (m_timelinePanel) {
         m_timelinePanel->setSession(nullptr);
         m_timelinePanel->followSelection(nullptr);
@@ -1910,9 +1919,27 @@ void TextBasedEdit::timelineActivated(const std::shared_ptr<TimelineItemModel> &
     }
 }
 
+void TextBasedEdit::openSequence(const std::shared_ptr<TimelineItemModel> &timeline)
+{
+    stopTimelineJob();
+    disconnect(m_newClipsConnection);
+    if (!timeline) {
+        return;
+    }
+    setTimelineMode(true);
+    if (Monitor *monitor = pCore->monitorManager() ? pCore->getMonitor(Kdenlive::ProjectMonitor) : nullptr) {
+        connect(monitor->getControllerProxy(), &MonitorProxy::positionChanged, m_timelinePanel, &TimelineTextPanel::setPlayhead, Qt::UniqueConnection);
+    }
+    m_timelinePanel->setSession(std::make_unique<SequenceTextSession>(timeline));
+    // Clips dropped on a speech track later are transcribed too
+    m_newClipsConnection = connect(timeline.get(), &QAbstractItemModel::rowsInserted, &m_newClipsTimer, qOverload<>(&QTimer::start));
+    transcribeTimelineClip();
+}
+
 void TextBasedEdit::openTimelineClip(const std::shared_ptr<TimelineItemModel> &timeline, int clipId)
 {
     stopTimelineJob();
+    disconnect(m_newClipsConnection);
     setTimelineMode(true);
     // The project monitor does not exist yet when this widget is built, so follow its playhead from here
     if (Monitor *monitor = pCore->monitorManager() ? pCore->getMonitor(Kdenlive::ProjectMonitor) : nullptr) {

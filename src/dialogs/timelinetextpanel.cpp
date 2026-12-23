@@ -52,6 +52,11 @@ TimelineTextPanel::TimelineTextPanel(QWidget *parent)
     m_load->setEnabled(false);
     connect(m_load, &QPushButton::clicked, this, &TimelineTextPanel::loadSelectedRequested);
     top->addWidget(m_load);
+    m_wholeSequence = new QPushButton(i18n("Whole Sequence"), this);
+    m_wholeSequence->setToolTip(i18n("Edit the whole sequence by text: deleting words cuts every track"));
+    m_wholeSequence->setEnabled(false);
+    connect(m_wholeSequence, &QPushButton::clicked, this, &TimelineTextPanel::wholeSequenceRequested);
+    top->addWidget(m_wholeSequence);
     top->addStretch();
     auto *marginLabel = new QLabel(i18n("Cut margin:"), this);
     m_margin = new QSpinBox(this);
@@ -200,10 +205,21 @@ QPushButton *TimelineTextPanel::loadButton()
     return m_load;
 }
 
+QPushButton *TimelineTextPanel::wholeSequenceButton()
+{
+    return m_wholeSequence;
+}
+
+std::shared_ptr<TimelineItemModel> TimelineTextPanel::followedTimeline() const
+{
+    return m_selectionTimeline.lock();
+}
+
 void TimelineTextPanel::updateLoadButton()
 {
     const auto timeline = m_selectionTimeline.lock();
     m_load->setEnabled(timeline && TextEditSession::loadableClip(timeline, timeline->getCurrentSelection()) > -1);
+    m_wholeSequence->setEnabled(timeline != nullptr);
 }
 
 void TimelineTextPanel::setSession(std::unique_ptr<TextSession> session)

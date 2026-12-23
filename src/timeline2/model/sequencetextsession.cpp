@@ -13,7 +13,10 @@
 #include "timelineitemmodel.hpp"
 #include "trackmodel.hpp"
 
+#include <KActionCategory>
+#include <KActionCollection>
 #include <KLocalizedString>
+#include <QAction>
 #include <QPoint>
 #include <QSet>
 #include <algorithm>
@@ -111,6 +114,18 @@ SequenceCutPlan SequenceTextSession::planDelete(const QVector<int> &visibleIndex
         plan.lockedTrack = lockedTrackFrom(plan.spans.first().first);
     }
     return plan;
+}
+
+QAction *SequenceTextSession::createAction(KActionCollection *collection, KActionCategory *category)
+{
+    auto *action = new QAction(QIcon::fromTheme(QStringLiteral("format-text-code")), i18n("Edit Sequence by Text…"), collection->parent());
+    action->setToolTip(i18n("Edit the whole sequence by deleting, muting or bleeping words of one transcript"));
+    if (category) {
+        category->addAction(QStringLiteral("edit_sequence_by_text"), action);
+    } else {
+        collection->addAction(QStringLiteral("edit_sequence_by_text"), action);
+    }
+    return action;
 }
 
 std::shared_ptr<TimelineItemModel> SequenceTextSession::timeline() const

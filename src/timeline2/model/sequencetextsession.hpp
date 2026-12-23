@@ -15,6 +15,9 @@
 #include <memory>
 #include <vector>
 
+class KActionCategory;
+class KActionCollection;
+class QAction;
 class TextEditSession;
 class TimelineItemModel;
 
@@ -39,6 +42,8 @@ public:
 
     /** @brief True for a clip made from a media file with audio: nested sequences and playlists cannot be transcribed */
     static bool isTranscribable(ClipType::ProducerType type, bool hasAudio);
+    /** @brief Registers the "edit_sequence_by_text" action in @p category of @p collection, with no default shortcut */
+    static QAction *createAction(KActionCollection *collection, KActionCategory *category);
 
     explicit SequenceTextSession(std::shared_ptr<TimelineItemModel> timeline);
     ~SequenceTextSession() override;

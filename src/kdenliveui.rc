@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!DOCTYPE kpartgui SYSTEM "kpartgui.dtd">
-<kpartgui name="kdenlive" version="256" translationDomain="kdenlive">
+<kpartgui name="kdenlive" version="257" translationDomain="kdenlive">
   <MenuBar>
     <Menu name="file">
       <Action name="file_new"/>
@@ -139,6 +139,7 @@
         <Action name="expand_timeline_clip"/>
         <Action name="replace_timeline_clip"/>
       </Menu>
+      <Action name="edit_sequence_by_text"/>
       <Action name="group_clip"/>
       <Action name="ungroup_clip"/>
       <Action name="save_selection"/>

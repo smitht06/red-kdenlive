@@ -52,6 +52,10 @@ public:
     /** @brief Enables the load button only while @p timeline's selection is one clip or one A/V pair */
     void followSelection(const std::shared_ptr<TimelineItemModel> &timeline);
     QPushButton *loadButton();
+    /** @brief Opens the whole sequence the panel follows */
+    QPushButton *wholeSequenceButton();
+    /** @brief The sequence whose selection the panel follows (the active one), nullptr if none */
+    std::shared_ptr<TimelineItemModel> followedTimeline() const;
     QLineEdit *searchBox();
     QToolButton *nextButton();
     QToolButton *previousButton();
@@ -69,6 +73,7 @@ Q_SIGNALS:
     void installWhisperRequested();
     void transcribeRequested();
     void loadSelectedRequested();
+    void wholeSequenceRequested();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -92,6 +97,7 @@ private:
     };
     QVector<DividerRange> m_dividers;
     QPushButton *m_load;
+    QPushButton *m_wholeSequence;
     std::weak_ptr<TimelineItemModel> m_selectionTimeline;
     QMetaObject::Connection m_selectionConnection;
     void updateLoadButton();

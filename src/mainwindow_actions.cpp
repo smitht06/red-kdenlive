@@ -11,6 +11,7 @@
 #include "monitor/monitor.h"
 #include "monitor/monitormanager.h"
 #include "project/projectmanager.h"
+#include "timeline2/model/sequencetextsession.hpp"
 #include "timeline2/model/silenceremover.hpp"
 #include "timeline2/model/texteditsession.hpp"
 #include "timeline2/view/timelinecontroller.h"
@@ -1042,6 +1043,8 @@ void MainWindow::setupActions()
     addAction(QStringLiteral("switch_track_solo"), i18n("Switch Solo Audio Track"));
 
     KActionCategory *timelineActions = new KActionCategory(i18n("Tracks"), actionCollection());
+    SequenceTextSession::createAction(actionCollection(), timelineActions);
+    m_actionNames.append(QStringLiteral("edit_sequence_by_text"));
     QAction *insertTrack = new QAction(QIcon(), i18nc("@action", "Insert Track…"), this);
     connect(insertTrack, &QAction::triggered, this, &MainWindow::slotInsertTrack);
     timelineActions->addAction(QStringLiteral("insert_track"), insertTrack);

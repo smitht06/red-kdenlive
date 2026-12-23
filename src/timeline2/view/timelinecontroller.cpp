@@ -3303,6 +3303,12 @@ void TimelineController::editByText()
     pCore->textEditWidget()->openTimelineClip(m_model, clipId);
 }
 
+void TimelineController::editSequenceByText()
+{
+    pCore->window()->raiseSpeechEditor();
+    pCore->textEditWidget()->openSequence(m_model);
+}
+
 void TimelineController::detectSilence()
 {
     const auto units = SilenceRemover::collectUnits(m_model, m_model->getCurrentSelection());
