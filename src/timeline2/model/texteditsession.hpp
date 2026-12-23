@@ -56,6 +56,8 @@ public:
     /** @brief The tagged audio pieces, in timeline order */
     QVector<int> audioPieces() const;
     Transcript &transcript();
+    /** @brief Reads the transcript saved on the bin clip again, as another session of the same bin clip may have added words */
+    void reloadTranscript();
     std::shared_ptr<TimelineItemModel> timeline() const override;
     const TranscriptWord &wordOf(const VisibleWord &word) const override;
     /** @brief This session alone */

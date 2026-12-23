@@ -86,6 +86,11 @@ Transcript &TextEditSession::transcript()
     return m_transcript;
 }
 
+void TextEditSession::reloadTranscript()
+{
+    m_transcript = Transcript::load(binClip());
+}
+
 const TranscriptWord &TextEditSession::wordOf(const VisibleWord &word) const
 {
     return m_transcript.words.at(word.word);

@@ -109,6 +109,7 @@ public:
     friend struct TimelineFunctions;
     friend class SilenceRemover;
     friend class TextEditSession;
+    friend class SequenceTextSession;
     friend class KdenliveTests;
     friend class OtioExport;
     friend class OtioImport;

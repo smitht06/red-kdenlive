@@ -1,0 +1,72 @@
+/*
+    SPDX-FileCopyrightText: 2026 Kdenlive contributors
+    SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+*/
+
+#pragma once
+
+#include "editlog.hpp"
+#include "textsession.hpp"
+
+#include <QPair>
+#include <QString>
+#include <QVector>
+#include <memory>
+#include <vector>
+
+class TextEditSession;
+class TimelineItemModel;
+
+/** @brief The cuts that delete some words of a sequence transcript, as timeline spans through every track */
+struct SequenceCutPlan
+{
+    /** @brief [start, end) timeline frames, sorted, not overlapping */
+    QVector<QPair<int, int>> spans;
+    /** @brief Indexes into visibleWords() kept because their cut would cross a mix */
+    QVector<int> skippedInMix;
+    /** @brief A locked track the cuts would touch, -1 if none */
+    int lockedTrack{-1};
+};
+
+/** @brief The whole open sequence as one transcript: the words of every clip on the speech tracks, in the order they play.
+ *  Deleting words cuts that time out of every track. */
+class SequenceTextSession : public TextSession
+{
+public:
+    /** @brief The audio track property that stores the speech tick: "1" ticked, "0" unticked, absent = never seen */
+    static const char *speechProperty;
+
+    explicit SequenceTextSession(std::shared_ptr<TimelineItemModel> timeline);
+    ~SequenceTextSession() override;
+
+    /** @brief The sequence's audio tracks, top to bottom */
+    QVector<int> audioTracks() const;
+    bool isSpeechTrack(int trackId) const;
+    void setSpeechTrack(int trackId, bool on);
+    /** @brief Ticks audio tracks that hold clips for the first time and rebuilds the clip sessions */
+    void sync();
+    /** @brief The clip session with group tag @p tag, nullptr if none */
+    TextEditSession *clipSession(const QString &tag);
+
+    std::shared_ptr<TimelineItemModel> timeline() const override;
+    QVector<VisibleWord> visibleWords() const override;
+    const TranscriptWord &wordOf(const VisibleWord &word) const override;
+    QVector<QPair<int, int>> untranscribedSpans() const override;
+    QVector<ClipDivider> dividers() const override;
+    QVector<TextEditSession *> clipSessions() override;
+    QVector<int> matches(const QString &query) const override;
+    TextEditResult deleteWords(const QVector<int> &visibleIndexes, int margin, const QString &undoText, QString &message) override;
+    TextEditResult removeFillers(int margin, QString &message) override;
+    TextEditResult deleteMatches(const QString &query, int margin, QString &message) override;
+    TextEditResult removeNoSpeech(int margin, QString &message) override;
+    TextEditResult muteWords(const QVector<int> &visibleIndexes, QString &message) override;
+    TextEditResult muteMatches(const QString &query, QString &message) override;
+    TextEditResult bleepWords(const QVector<int> &visibleIndexes, QString &message) override;
+    TextEditResult bleepMatches(const QString &query, QString &message) override;
+
+private:
+    std::shared_ptr<TimelineItemModel> m_timeline;
+    std::vector<std::unique_ptr<TextEditSession>> m_clips;
+    /** @brief True when @p clipId is a bleep clip */
+    bool isBleep(int clipId) const;
+};
