@@ -116,6 +116,17 @@ class BundledJsonTest(unittest.TestCase):
         for name, reason in rules["skip"].items():
             self.assertTrue(reason.strip(), name)
 
+    def test_linux_build_packages_all_mapped(self):
+        """Every package the Linux Craft root installed in CI (fixtures/linux-craft-packages.txt)
+        has a licence, is skipped with a reason, or is a build tool: run 51406059884 stopped on
+        nine Linux-only packages that bundled.json did not map."""
+        rules = json.loads((ROOT / "packaging" / "licenses" / "bundled.json").read_text())
+        fixture = Path(__file__).resolve().parent / "fixtures" / "linux-craft-packages.txt"
+        packages = [(line, "") for line in fixture.read_text().splitlines() if line and not line.startswith("#")]
+        self.assertGreater(len(packages), 250)
+        with tempfile.TemporaryDirectory() as out:
+            self.assertEqual(licences.write_licences(packages, rules, Path(out)), [])
+
 
 if __name__ == "__main__":
     unittest.main()
