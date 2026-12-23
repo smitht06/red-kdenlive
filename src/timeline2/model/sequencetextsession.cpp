@@ -4,12 +4,17 @@
 */
 
 #include "sequencetextsession.hpp"
+#include "bin/model/markerlistmodel.hpp"
 #include "bin/projectclip.h"
 #include "clipmodel.hpp"
+#include "core.h"
 #include "texteditsession.hpp"
+#include "timelinefunctions.hpp"
 #include "timelineitemmodel.hpp"
 #include "trackmodel.hpp"
 
+#include <KLocalizedString>
+#include <QPoint>
 #include <QSet>
 #include <algorithm>
 
@@ -68,11 +73,21 @@ SequenceCutPlan SequenceTextSession::planDelete(const QVector<int> &visibleIndex
         const int lastPiece = words.at(j).audioClipId;
         int from = m_timeline->getClipPosition(firstPiece);
         int to = m_timeline->getClipPosition(lastPiece) + m_timeline->getClipPlaytime(lastPiece);
-        if (i > 0) {
-            from = std::max(from, words.at(i - 1).end + margin);
+        // The cut is bounded by the remaining words that do not overlap the run: overlapping words of other tracks go with it
+        const int runStart = words.at(i).start;
+        int runEnd = runStart;
+        for (int k = i; k <= j; ++k) {
+            runEnd = std::max(runEnd, words.at(k).end);
         }
-        if (j + 1 < words.size()) {
-            to = std::min(to, words.at(j + 1).start - margin);
+        for (int k = 0; k < words.size(); ++k) {
+            if (deleted.at(k)) {
+                continue;
+            }
+            if (words.at(k).end <= runStart) {
+                from = std::max(from, words.at(k).end + margin);
+            } else if (words.at(k).start >= runEnd) {
+                to = std::min(to, words.at(k).start - margin);
+            }
         }
         const bool inMix = std::any_of(mixes.cbegin(), mixes.cend(), [from, to](const QPair<int, int> &m) { return from < m.second && to > m.first; });
         if (inMix) {
@@ -294,9 +309,120 @@ QVector<int> SequenceTextSession::matches(const QString &query) const
     return result;
 }
 
-TextEditResult SequenceTextSession::deleteWords(const QVector<int> &, int, const QString &, QString &)
+bool SequenceTextSession::cutInto(const QVector<QPair<int, int>> &spans, EditLog &log)
 {
-    return TextEditResult::Nothing;
+    QVector<int> tracks;
+    for (int tid : m_timeline->getAllTracksIds()) {
+        if (!m_timeline->isSubtitleTrack(tid)) {
+            tracks << tid;
+        }
+    }
+    const double fps = pCore->getCurrentFps();
+    auto sorted = spans;
+    std::sort(sorted.begin(), sorted.end());
+    // Latest first, so the earlier spans keep their positions
+    for (int i = sorted.size() - 1; i >= 0; --i) {
+        const int from = sorted.at(i).first;
+        const int to = sorted.at(i).second;
+        const int length = to - from;
+        if (length <= 0) {
+            continue;
+        }
+        bool ok = log.record([&](Fun &undo, Fun &redo) {
+            return TimelineFunctions::extractZoneWithUndo(m_timeline, tracks, QPoint(from, to), false, -1, {}, undo, redo, false);
+        });
+        if (ok) {
+            ok = log.record([&](Fun &undo, Fun &redo) { return cutGuides(from, to, fps, undo, redo); });
+        }
+        if (ok && m_timeline->hasSubtitleModel()) {
+            ok = log.record([&](Fun &undo, Fun &redo) { return cutSubtitles(from, to, undo, redo); });
+        }
+        if (!ok) {
+            log.undo()();
+            return false;
+        }
+    }
+    return true;
+}
+
+bool SequenceTextSession::cutGuides(int from, int to, double fps, Fun &undo, Fun &redo)
+{
+    auto guides = m_timeline->getGuideModel();
+    for (const auto &guide : guides->getMarkersInRange(from, to - 1)) {
+        if (!guides->removeMarker(guide.time(), undo, redo)) {
+            return false;
+        }
+    }
+    const QList<CommentedTime> later = guides->getMarkersInRange(to, -1);
+    return later.isEmpty() || guides->moveMarkers(later, GenTime(to, fps), GenTime(from, fps), undo, redo);
+}
+
+bool SequenceTextSession::cutSubtitles(int from, int to, Fun &undo, Fun &redo)
+{
+    const int length = to - from;
+    QVector<QPair<int, int>> later;
+    for (int id : m_timeline->getAllSubIds()) {
+        const int start = m_timeline->getItemPosition(id);
+        const int end = start + m_timeline->getItemPlaytime(id);
+        bool ok = true;
+        if (start >= to) {
+            later << qMakePair(start, id);
+        } else if (end <= from) {
+            continue;
+        } else if (start >= from && end <= to) {
+            ok = m_timeline->requestSubtitleDeletion(id, undo, redo, true, true);
+        } else if (start < from && end > to) {
+            ok = m_timeline->requestItemResize(id, end - start - length, true, false, undo, redo);
+        } else if (start < from) {
+            ok = m_timeline->requestItemResize(id, from - start, true, false, undo, redo);
+        } else {
+            // Starts inside the cut, ends after it: keep the part after the cut, at the cut's start
+            ok = m_timeline->requestItemResize(id, end - to, false, false, undo, redo);
+            if (ok) {
+                later << qMakePair(to, id);
+            }
+        }
+        if (!ok) {
+            return false;
+        }
+    }
+    std::sort(later.begin(), later.end());
+    for (const auto &item : std::as_const(later)) {
+        const int id = item.second;
+        if (!m_timeline->requestSubtitleMove(id, m_timeline->getSubtitleLayer(id), item.first - length, true, true, true, true, undo, redo)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+TextEditResult SequenceTextSession::deleteWords(const QVector<int> &visibleIndexes, int margin, const QString &undoText, QString &message)
+{
+    const SequenceCutPlan plan = planDelete(visibleIndexes, margin);
+    if (plan.lockedTrack > -1) {
+        message = i18n("Track %1 is locked.", m_timeline->getTrackFullName(plan.lockedTrack));
+        return TextEditResult::Refused;
+    }
+    const QString mixMessage = i18n("Words inside a mix cannot be deleted.");
+    if (plan.spans.isEmpty()) {
+        if (!plan.skippedInMix.isEmpty()) {
+            message = mixMessage;
+            return TextEditResult::SkippedMix;
+        }
+        return TextEditResult::Nothing;
+    }
+    EditLog log;
+    if (!cutInto(plan.spans, log)) {
+        message = i18n("The sequence could not be cut.");
+        return TextEditResult::Refused;
+    }
+    pCore->pushUndo(log.undo(), log.redo(), undoText);
+    sync();
+    if (!plan.skippedInMix.isEmpty()) {
+        message = mixMessage;
+        return TextEditResult::SkippedMix;
+    }
+    return TextEditResult::Done;
 }
 
 TextEditResult SequenceTextSession::removeFillers(int, QString &)

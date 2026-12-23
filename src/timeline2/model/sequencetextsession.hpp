@@ -58,6 +58,10 @@ public:
      *  mix on any track is kept. */
     SequenceCutPlan planDelete(const QVector<int> &visibleIndexes, int margin) const;
 
+    /** @brief Cuts every span (timeline frames) out of every track, latest first, moving guides and subtitles with them;
+     *  the edits are recorded in @p log. On failure its own edits are undone and it returns false. */
+    bool cutInto(const QVector<QPair<int, int>> &spans, EditLog &log);
+
     std::shared_ptr<TimelineItemModel> timeline() const override;
     QVector<VisibleWord> visibleWords() const override;
     const TranscriptWord &wordOf(const VisibleWord &word) const override;
@@ -81,4 +85,8 @@ private:
     bool isBleep(int clipId) const;
     /** @brief Same-track mix regions of every track, as timeline frames */
     QVector<QPair<int, int>> mixRegions() const;
+    /** @brief Removes the guides in [@p from, @p to) and moves the later ones back by the cut length */
+    bool cutGuides(int from, int to, double fps, Fun &undo, Fun &redo);
+    /** @brief Deletes, shortens and moves subtitles for a cut of [@p from, @p to) */
+    bool cutSubtitles(int from, int to, Fun &undo, Fun &redo);
 };

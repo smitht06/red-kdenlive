@@ -6,6 +6,8 @@
 #include "catch.hpp"
 #include "test_utils.hpp"
 // test specific headers
+#include "bin/model/markerlistmodel.hpp"
+#include "bin/model/subtitlemodel.hpp"
 #include "bin/projectclip.h"
 #include "core.h"
 #include "doc/docundostack.hpp"
@@ -13,6 +15,8 @@
 #include "timeline2/model/sequencetextsession.hpp"
 #include "timeline2/model/texteditsession.hpp"
 #include "timeline2/model/timelinefunctions.hpp"
+
+#include <KLocalizedString>
 
 namespace {
 struct SequenceFixture
@@ -324,4 +328,191 @@ TEST_CASE("SQ-19 a word whose cut would cross a mix on another track is kept", "
     CHECK(plan.skippedInMix == QVector<int>{1});
     // A word away from the mix is still cut
     CHECK(s.planDelete({3}, 2).spans == QVector<QPair<int, int>>{{182, 300}});
+}
+
+namespace {
+QVector<int> guideFrames(const std::shared_ptr<TimelineItemModel> &timeline, double fps)
+{
+    QVector<int> frames;
+    for (const auto &g : timeline->getGuideModel()->getAllMarkers()) {
+        frames << g.time().frames(fps);
+    }
+    std::sort(frames.begin(), frames.end());
+    return frames;
+}
+
+// A speech clip on A1 saying "keep" at 100-110, "cut" at 250-262 (10.0-10.48 s) and "end" at 400-410
+int speechClip(SequenceFixture &f, int position = 0)
+{
+    const QString bin = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    f.setWords(bin, {QStringLiteral("keep"), QStringLiteral("cut"), QStringLiteral("end")}, {{100, 110}, {250, 262}, {400, 410}});
+    return f.insertAudio(bin, f.audioTracks.at(0), position);
+}
+
+int deleteCut(SequenceTextSession &s, int margin = 0)
+{
+    const auto words = s.visibleWords();
+    for (int i = 0; i < words.size(); ++i) {
+        if (s.wordOf(words.at(i)).text == QLatin1String("cut")) {
+            QString message;
+            return int(s.deleteWords({i}, margin, i18n("Delete words"), message));
+        }
+    }
+    return -1;
+}
+} // namespace
+
+TEST_CASE("SQ-15 SQ-16 a deleted word is cut out of every track, and one undo restores it", "[sequencetext]")
+{
+    SequenceFixture f;
+    speechClip(f);
+    const QString musicBin = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    const int music = f.insertAudio(musicBin, f.audioTracks.at(1), 0);
+    const QString color = KdenliveTests::createProducer(pCore->getProjectProfile(), "red", f.binModel, 500);
+    const int v2 = videoTracks(f.timeline).last();
+    int title = -1;
+    REQUIRE(f.timeline->requestClipInsertion(color, v2, 200, title));
+    REQUIRE(f.timeline->requestItemResize(title, 100, true, true) == 100);
+    int later = -1;
+    REQUIRE(f.timeline->requestClipInsertion(color, v2, 450, later));
+    SequenceTextSession s(f.timeline);
+    // Cut runs from "keep"'s end (110) to "end"'s start (400) with margin 0
+    REQUIRE(deleteCut(s) == int(TextEditResult::Done));
+    int musicLeft = 0;
+    for (int id : f.timeline->getItemsInRange(f.audioTracks.at(1), 0, -1, false)) {
+        musicLeft += f.timeline->getClipPlaytime(id);
+    }
+    CHECK(musicLeft == 500 - 290);
+    CHECK(f.timeline->getClipPosition(later) == 450 - 290);
+    CHECK(f.timeline->getClipByPosition(v2, 150) == -1);
+    QStringList words;
+    for (const auto &w : s.visibleWords()) {
+        words << s.wordOf(w).text;
+    }
+    CHECK(words == QStringList({QStringLiteral("keep"), QStringLiteral("end")}));
+    // SQ-16
+    f.undoStack->undo();
+    CHECK(f.timeline->getClipPosition(later) == 450);
+    CHECK(f.timeline->getClipPosition(title) == 200);
+    CHECK(f.timeline->getClipPlaytime(music) == 500);
+    words.clear();
+    for (const auto &w : s.visibleWords()) {
+        words << s.wordOf(w).text;
+    }
+    CHECK(words == QStringList({QStringLiteral("keep"), QStringLiteral("cut"), QStringLiteral("end")}));
+}
+
+TEST_CASE("SQ-17 an overlapping word on another speech track goes with the cut", "[sequencetext]")
+{
+    SequenceFixture f;
+    speechClip(f);
+    const QString other = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    f.setWords(other, {QStringLiteral("overlap")}, {{255, 260}});
+    f.insertAudio(other, f.audioTracks.at(1), 0);
+    SequenceTextSession s(f.timeline);
+    REQUIRE(deleteCut(s) == int(TextEditResult::Done));
+    for (const auto &w : s.visibleWords()) {
+        CHECK(s.wordOf(w).text != QLatin1String("overlap"));
+    }
+}
+
+TEST_CASE("SQ-18 a refused cut changes nothing and names the track", "[sequencetext]")
+{
+    SequenceFixture f;
+    const int speech = speechClip(f);
+    const QString color = KdenliveTests::createProducer(pCore->getProjectProfile(), "red", f.binModel, 500);
+    const int v2 = videoTracks(f.timeline).last();
+    int title = -1;
+    REQUIRE(f.timeline->requestClipInsertion(color, v2, 0, title));
+    f.timeline->setTrackLockedState(v2, true);
+    SequenceTextSession s(f.timeline);
+    const auto words = s.visibleWords();
+    QString message;
+    CHECK(s.deleteWords({1}, 0, i18n("Delete words"), message) == TextEditResult::Refused);
+    CHECK(message.contains(f.timeline->getTrackFullName(v2)));
+    CHECK(f.timeline->getClipPlaytime(speech) == 500);
+    CHECK(s.visibleWords().size() == words.size());
+}
+
+TEST_CASE("SQ-20 SQ-21 guides after a cut move with it, guides inside are removed until undo", "[sequencetext]")
+{
+    SequenceFixture f;
+    speechClip(f, 0);
+    // The cut runs 110-400 (290 frames)
+    f.timeline->getGuideModel()->addMarker(GenTime(50, f.fps), QStringLiteral("before"));
+    f.timeline->getGuideModel()->addMarker(GenTime(200, f.fps), QStringLiteral("inside"));
+    f.timeline->getGuideModel()->addMarker(GenTime(450, f.fps), QStringLiteral("after"));
+    SequenceTextSession s(f.timeline);
+    REQUIRE(deleteCut(s) == int(TextEditResult::Done));
+    CHECK(guideFrames(f.timeline, f.fps) == QVector<int>({50, 160}));
+    f.undoStack->undo();
+    CHECK(guideFrames(f.timeline, f.fps) == QVector<int>({50, 200, 450}));
+}
+
+TEST_CASE("SQ-22 subtitles across a cut edge are shortened, later ones move whole", "[sequencetext]")
+{
+    SequenceFixture f;
+    speechClip(f, 0);
+    auto subtitles = f.timeline->createSubtitleModel();
+    subtitles->removeAllSubtitles();
+    const int across = KdenliveTests::getNextId();
+    const int atEnd = KdenliveTests::getNextId();
+    const int inside = KdenliveTests::getNextId();
+    REQUIRE(subtitles->addSubtitle(across, {0, GenTime(60, f.fps)},
+                                   SubtitleEvent(true, GenTime(160, f.fps), "Default", "", 0, 0, 0, "", QStringLiteral("across")), false, false));
+    REQUIRE(subtitles->addSubtitle(inside, {0, GenTime(200, f.fps)},
+                                   SubtitleEvent(true, GenTime(240, f.fps), "Default", "", 0, 0, 0, "", QStringLiteral("inside")), false, false));
+    REQUIRE(subtitles->addSubtitle(atEnd, {0, GenTime(400, f.fps)},
+                                   SubtitleEvent(true, GenTime(420, f.fps), "Default", "", 0, 0, 0, "", QStringLiteral("at end")), false, false));
+    SequenceTextSession s(f.timeline);
+    REQUIRE(deleteCut(s) == int(TextEditResult::Done));
+    // The cut is 110-400
+    CHECK(f.timeline->getItemPosition(across) == 60);
+    CHECK(f.timeline->getItemPlaytime(across) == 50);
+    CHECK(subtitles->rowCount() == 2);
+    CHECK(f.timeline->getItemPosition(atEnd) == 110);
+    CHECK(f.timeline->getItemPlaytime(atEnd) == 20);
+    f.undoStack->undo();
+    CHECK(subtitles->rowCount() == 3);
+}
+
+TEST_CASE("SQ-23 clip markers stay on their clips", "[sequencetext]")
+{
+    SequenceFixture f;
+    speechClip(f, 0);
+    const QString laterBin = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 100);
+    f.binModel->getClipByBinID(laterBin)->getMarkerModel()->addMarker(GenTime(25, f.fps), QStringLiteral("one second in"));
+    const int later = f.insertAudio(laterBin, f.audioTracks.at(1), 600);
+    SequenceTextSession s(f.timeline);
+    s.setSpeechTrack(f.audioTracks.at(1), false);
+    REQUIRE(deleteCut(s) == int(TextEditResult::Done));
+    CHECK(f.timeline->getClipPosition(later) == 310);
+    const auto markers = f.binModel->getClipByBinID(laterBin)->getMarkerModel()->getAllMarkers();
+    REQUIRE(markers.size() == 1);
+    CHECK(markers.first().time().frames(f.fps) == 25);
+}
+
+TEST_CASE("Hundreds of cuts in one undo entry", "[sequencetext]")
+{
+    SequenceFixture f;
+    const QString bin = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 3000);
+    QStringList texts;
+    QVector<QPair<int, int>> frames;
+    for (int i = 0; i < 600; ++i) {
+        texts << (i % 2 ? QStringLiteral("gone") : QStringLiteral("kept"));
+        frames << qMakePair(5 * i, 5 * i + 2);
+    }
+    f.setWords(bin, texts, frames);
+    const int clip = f.insertAudio(bin, f.audioTracks.at(0), 0);
+    SequenceTextSession s(f.timeline);
+    QVector<int> odd;
+    for (int i = 1; i < 600; i += 2) {
+        odd << i;
+    }
+    QString message;
+    REQUIRE(s.deleteWords(odd, 0, i18n("Delete words"), message) == TextEditResult::Done);
+    CHECK(s.visibleWords().size() == 300);
+    f.undoStack->undo();
+    CHECK(s.visibleWords().size() == 600);
+    CHECK(f.timeline->getClipPlaytime(clip) == 3000);
 }
