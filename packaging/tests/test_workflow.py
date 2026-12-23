@@ -25,8 +25,11 @@ PINNED = {
 }
 
 
-def load():
-    workflow = yaml.safe_load(WORKFLOW.read_text())
+UPDATE_WORKFLOW = ROOT / ".github" / "workflows" / "kdenlive-update.yml"
+
+
+def load(path=WORKFLOW):
+    workflow = yaml.safe_load(path.read_text())
     # PyYAML reads the bare key `on` as the boolean True
     triggers = workflow.get("on", workflow.get(True))
     return workflow, triggers
@@ -191,6 +194,101 @@ class WorkflowTest(unittest.TestCase):
                 if "uses" in step:
                     action, _, ref = step["uses"].partition("@")
                     self.assertEqual(ref.split()[0], PINNED[action], step["uses"])
+
+
+class KdenliveUpdateWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.workflow, self.on = load(UPDATE_WORKFLOW)
+        self.jobs = self.workflow["jobs"]
+        self.text = UPDATE_WORKFLOW.read_text()
+        self.update = run_of(self.jobs["plan"]["steps"][index_of(self.jobs["plan"]["steps"], "kdenlive_updates.py merge")])
+
+    def test_rp36_weekly_and_by_hand(self):
+        self.assertEqual(self.on["schedule"], [{"cron": "0 6 * * 1"}])
+        self.assertIn("workflow_dispatch", self.on)
+        self.assertNotIn("push", self.on)
+        self.assertEqual(self.workflow["permissions"],
+                         {"contents": "write", "pull-requests": "write", "issues": "write", "statuses": "write"})
+
+    def test_rp36_builds_the_update_branch(self):
+        build = self.jobs["build"]
+        self.assertEqual(build["uses"], "./.github/workflows/release.yml")
+        self.assertEqual(build["with"]["ref"], "${{ matrix.branch }}")
+        self.assertEqual(build["strategy"]["matrix"]["include"], "${{ fromJSON(needs.plan.outputs.builds) }}")
+        self.assertIn("plan", build["needs"])
+        self.assertNotIn("secrets", build)  # a call signs ad hoc and publishes nothing
+        report = self.jobs["report"]
+        self.assertEqual(" ".join(str(report["if"]).split()).split(" && ")[0], "always()")
+        self.assertEqual(sorted(report["needs"]), ["build", "plan"])
+        status = all_text(report)
+        self.assertIn("statuses/$sha", status)
+        self.assertIn("context=kdenlive-update/build", status)
+        self.assertIn("needs.build.result", str(report))
+        self.assertIn("target_url=", status)
+
+    def test_rp37_one_pr_per_line(self):
+        self.assertRegex(self.update, r'gh pr list --state open --head "\$branch" --base master')
+        self.assertIn("gh pr edit", self.update)
+        self.assertIn('gh pr create --base master --head "$branch"', self.update)
+        self.assertIn("kdenlive_updates.py pr-body", self.update)
+        pushes = re.findall(r"git push[^;\n]*", self.text)
+        self.assertEqual(pushes, ['git push --force origin "HEAD:refs/heads/$branch"'])
+        self.assertIn('case "$branch" in kdenlive-update/*)', self.update)
+
+    def test_rp39_conflict_opens_issue(self):
+        start = self.update.index('if [ "$status" = 2 ]')
+        conflict = self.update[start:self.update.index("continue", start)]
+        self.assertIn("git merge --abort", conflict)
+        self.assertIn("kdenlive_updates.py issue-body", conflict)
+        self.assertIn("gh issue create", conflict)
+        self.assertIn("gh issue edit", conflict)
+        self.assertIn('issue_title="Kdenlive $line update conflicts"', self.update)
+        self.assertIn('gh issue create --title "$issue_title"', conflict)
+        self.assertNotIn("gh pr", conflict)
+        self.assertNotIn("git push", conflict)
+
+    def test_rp40_plan_decides(self):
+        plan = self.jobs["plan"]["steps"]
+        self.assertLess(index_of(plan, "kdenlive_updates.py fetch"), index_of(plan, "kdenlive_updates.py plan --json"))
+        self.assertIn("PLAN: ${{ steps.plan.outputs.plan }}", self.text)
+        for line in ("line", "tag", "branch", "title"):
+            self.assertIn(f'jq -r ".[$i].{line}"', self.update)
+        self.assertNotIn("invent.kde.org", self.text)
+        self.assertNotIn("KDE/kdenlive", self.text)
+        self.assertNotRegex(self.text, r"git fetch[^\n]*master")
+
+    def test_master_never_changed(self):
+        for push in re.findall(r"git push[^\n]*", self.text):
+            self.assertNotIn("master", push)
+        self.assertNotIn("gh pr merge", self.text)
+        self.assertNotIn("--auto", self.text)
+
+    def test_gh_aims_at_this_repository(self):
+        # in a fork gh may pick the parent repository: pull requests and issues stay here
+        for job in ("plan", "report"):
+            for step in self.jobs[job]["steps"]:
+                if "gh " in step.get("run", ""):
+                    self.assertEqual(step["env"]["GH_REPO"], "${{ github.repository }}", job)
+
+    def test_refused_push_says_what_to_do(self):
+        start = self.update.index('git push --force origin "HEAD:refs/heads/$branch"')
+        refused = self.update[start:self.update.index("fi", start)]
+        self.assertIn("::error", refused)
+        self.assertIn("dev-docs/releasing.md", refused)
+        self.assertIn("exit 1", refused)
+
+    def test_release_call_publishes_nothing(self):
+        workflow, on = load()
+        ref = on["workflow_call"]["inputs"]["ref"]
+        self.assertEqual((ref["type"], ref["required"]), ("string", True))
+        for job in workflow["jobs"].values():
+            for step in job["steps"]:
+                if step.get("uses", "").startswith("actions/checkout@"):
+                    self.assertEqual(step["with"]["ref"], "${{ inputs.ref || github.ref }}")
+        for name in ("release", "apt-repo", "homebrew"):
+            self.assertTrue(only_on_tag(workflow["jobs"][name]), name)
+        # two update lines build at once: their calls must not cancel each other
+        self.assertIn("inputs.ref", workflow["concurrency"]["group"])
 
 
 if __name__ == "__main__":

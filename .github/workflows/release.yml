@@ -2,19 +2,28 @@ name: release
 
 # A pushed editsyn-v* tag builds, signs and publishes; "Run workflow" builds test
 # packages (the Mac one signed ad hoc) and publishes nothing; pushes to master build
-# nothing. Setup and first run: dev-docs/releasing.md.
+# nothing. kdenlive-update.yml calls it to build an update branch: a call is never a
+# tag push, so it signs ad hoc and publishes nothing either. Setup and first run:
+# dev-docs/releasing.md.
 on:
   push:
     tags: ["editsyn-v*"]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: the branch to build, such as kdenlive-update/26.12
+        type: string
+        required: true
 
 # Least privilege: jobs only read the repo; publishing jobs ask for more themselves.
 permissions:
   contents: read
 
 concurrency:
-  # Per ref and event: a manual test build never cancels (or is cancelled by) a tag build.
-  group: release-${{ github.ref }}-${{ github.event_name }}
+  # Per ref and event: a manual test build never cancels (or is cancelled by) a tag build,
+  # and the calls for two update branches (the caller's github.ref) never cancel each other.
+  group: release-${{ inputs.ref || github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -25,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       # Before anything is built: a tag must name the version in CMakeLists.txt.
@@ -172,6 +182,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       # Before anything is built: a tag must name the version in CMakeLists.txt.
@@ -231,6 +242,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -268,6 +280,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -361,6 +374,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       - name: Probe release asset (first hop, no -L)
@@ -458,6 +472,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       - name: Probe release asset (first hop, no -L)

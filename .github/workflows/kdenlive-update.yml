@@ -1,0 +1,167 @@
+name: kdenlive-update
+
+# Every Monday, and from "Run workflow": for each Kdenlive release line with a stable
+# release newer than EditSyn's Kdenlive, merge it into kdenlive-update/<line>, open or
+# update that line's pull request into master, and build and smoke-test both packages
+# from the branch through release.yml (which, called, signs ad hoc and publishes
+# nothing). A merge that conflicts opens or updates one issue for the line instead.
+# Only stable releases (vYY.MM.Z with Z < 70) are ever proposed; master is never
+# changed: merging a pull request is the developer's step, with "Create a merge commit".
+# Setup: dev-docs/releasing.md ("Allow GitHub Actions to create and approve pull requests").
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  statuses: write
+
+concurrency:
+  group: kdenlive-update
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      builds: ${{ steps.update.outputs.builds }}
+    steps:
+      # Full history: the merge needs it. Credentials stay for the update branch's push.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: master
+          fetch-depth: 0
+
+      # Kdenlive's release tags only, never its development branch.
+      - name: Fetch Kdenlive's release tags
+        run: python3 packaging/release/kdenlive_updates.py fetch
+
+      - name: Plan
+        id: plan
+        run: |
+          set -euo pipefail
+          plan=$(python3 packaging/release/kdenlive_updates.py plan --json)
+          echo "$plan"
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+
+      - name: Merge each update, open or update its pull request
+        id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # In a fork gh may pick the parent repository; pull requests and issues stay here.
+          GH_REPO: ${{ github.repository }}
+          PLAN: ${{ steps.plan.outputs.plan }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          builds='[]'
+          count=$(jq length <<<"$PLAN")
+          for i in $(seq 0 $((count - 1))); do
+            line=$(jq -r ".[$i].line" <<<"$PLAN")
+            tag=$(jq -r ".[$i].tag" <<<"$PLAN")
+            branch=$(jq -r ".[$i].branch" <<<"$PLAN")
+            title=$(jq -r ".[$i].title" <<<"$PLAN")
+            case "$branch" in kdenlive-update/*) ;; *) echo "refusing to touch $branch" >&2; exit 1 ;; esac
+            issue_title="Kdenlive $line update conflicts"
+            issue=$(gh issue list --state open --limit 200 --json number,title \
+              | jq -r --arg t "$issue_title" '.[] | select(.title == $t) | .number' | head -n 1)
+
+            git checkout -q -B "$branch" origin/master
+            set +e
+            python3 packaging/release/kdenlive_updates.py merge "$tag"
+            status=$?
+            set -e
+            if [ "$status" = 2 ]; then
+              mapfile -t files < <(git diff --name-only --diff-filter=U)
+              git merge --abort
+              body=$(python3 packaging/release/kdenlive_updates.py issue-body "$tag" "${files[@]}")
+              if [ -n "$issue" ]; then
+                gh issue edit "$issue" --body "$body"
+              else
+                gh issue create --title "$issue_title" --body "$body"
+              fi
+              echo "::warning title=Kdenlive $tag::merging it conflicts; see the issue \"$issue_title\""
+              continue
+            fi
+            if [ "$status" != 0 ]; then
+              exit "$status"
+            fi
+
+            # The same merge as last week's (no new release, master unchanged): leave the
+            # branch, its pull request and its last build alone.
+            if git rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null \
+                && git merge-base --is-ancestor origin/master "origin/$branch" \
+                && git diff --quiet "origin/$branch" HEAD; then
+              echo "$branch already holds Kdenlive $tag on the current master"
+              continue
+            fi
+
+            body=$(python3 packaging/release/kdenlive_updates.py pr-body "$line" "$tag" "$RUN_URL" --from origin/master)
+            # GitHub refuses a GITHUB_TOKEN push that changes workflow files, which a force
+            # push can when master's workflows changed since the branch was last pushed.
+            if ! git push --force origin "HEAD:refs/heads/$branch"; then
+              echo "::error title=Push to $branch refused::if GitHub says an app may not update workflows, delete the branch $branch and run this workflow again (dev-docs/releasing.md)"
+              exit 1
+            fi
+            pr=$(gh pr list --state open --head "$branch" --base master --json number --jq '.[0].number // empty')
+            if [ -n "$pr" ]; then
+              gh pr edit "$pr" --title "$title" --body "$body"
+            else
+              gh pr create --base master --head "$branch" --title "$title" --body "$body"
+            fi
+            if [ -n "$issue" ]; then
+              gh issue close "$issue" --comment "Kdenlive $tag merges cleanly: see the pull request from $branch."
+            fi
+            builds=$(jq -c --arg b "$branch" --arg s "$(git rev-parse HEAD)" '. + [{branch: $b, sha: $s}]' <<<"$builds")
+          done
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+
+  # A pull request opened with GITHUB_TOKEN starts no workflow, so the packages are
+  # built here, from each update branch, by release.yml itself.
+  build:
+    needs: plan
+    if: needs.plan.outputs.builds != '[]' && needs.plan.outputs.builds != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
+    # contents: write only because release.yml's release job declares it; on a call that
+    # job (and every publishing job) is skipped, as they all require a tag push.
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ matrix.branch }}
+
+  # The build and smoke-test result, as a commit status on each update branch's head, so
+  # the pull request shows it. One result for all lines: a matrix of called workflows
+  # reports only the combined one.
+  report:
+    needs: [plan, build]
+    if: always() && needs.plan.outputs.builds != '[]' && needs.plan.outputs.builds != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILDS: ${{ needs.plan.outputs.builds }}
+          RESULT: ${{ needs.build.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$RESULT" = success ]; then
+            state=success; description="both packages built and passed the smoke tests"
+          else
+            state=failure; description="build or smoke test: $RESULT"
+          fi
+          for sha in $(jq -r '.[].sha' <<<"$BUILDS"); do
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state="$state" \
+              -f context=kdenlive-update/build -f description="$description" -f target_url="$RUN_URL"
+          done
