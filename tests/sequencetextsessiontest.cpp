@@ -258,3 +258,70 @@ TEST_CASE("Bleep clips give no words, no divider and no speech track", "[sequenc
         }
     }
 }
+
+namespace {
+QVector<int> videoTracks(const std::shared_ptr<TimelineItemModel> &timeline)
+{
+    QVector<int> tracks;
+    for (int tid : timeline->getTracksIds(false)) {
+        tracks << tid;
+    }
+    std::sort(tracks.begin(), tracks.end(), [&timeline](int a, int b) { return timeline->getTrackPosition(a) < timeline->getTrackPosition(b); });
+    return tracks;
+}
+} // namespace
+
+TEST_CASE("A deleted word is cut from the previous word's end to the next word's start, with the margin", "[sequencetext]")
+{
+    SequenceFixture f;
+    f.insertAudio(f.clipSaying({QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")}), f.audioTracks.at(0), 0, 200);
+    SequenceTextSession s(f.timeline);
+    // Words at 25-35, 50-60, 75-85
+    const SequenceCutPlan middle = s.planDelete({1}, 2);
+    CHECK(middle.spans == QVector<QPair<int, int>>{{37, 73}});
+    CHECK(middle.lockedTrack == -1);
+    // The last word of the clip is cut to the clip's end
+    const SequenceCutPlan last = s.planDelete({2}, 2);
+    CHECK(last.spans == QVector<QPair<int, int>>{{62, 200}});
+    // The first word is cut from the clip's start
+    const SequenceCutPlan first = s.planDelete({0}, 2);
+    CHECK(first.spans == QVector<QPair<int, int>>{{0, 48}});
+}
+
+TEST_CASE("SQ-18 a cut that would touch a locked track is refused", "[sequencetext]")
+{
+    SequenceFixture f;
+    f.insertAudio(f.clipSaying({QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")}), f.audioTracks.at(0), 0, 200);
+    const QString color = KdenliveTests::createProducer(pCore->getProjectProfile(), "red", f.binModel, 300);
+    const int v2 = videoTracks(f.timeline).last();
+    int title = -1;
+    REQUIRE(f.timeline->requestClipInsertion(color, v2, 0, title));
+    f.timeline->setTrackLockedState(v2, true);
+    SequenceTextSession s(f.timeline);
+    const SequenceCutPlan plan = s.planDelete({1}, 2);
+    CHECK(plan.lockedTrack == v2);
+}
+
+TEST_CASE("SQ-19 a word whose cut would cross a mix on another track is kept", "[sequencetext]")
+{
+    SequenceFixture f;
+    const QString speech = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    f.setWords(speech, {QStringLiteral("before"), QStringLiteral("across"), QStringLiteral("after"), QStringLiteral("last")},
+               {{20, 30}, {95, 105}, {170, 180}, {220, 230}});
+    f.insertAudio(speech, f.audioTracks.at(0), 0, 300);
+    const QString color = KdenliveTests::createProducer(pCore->getProjectProfile(), "blue", f.binModel, 300);
+    const int v1 = videoTracks(f.timeline).first();
+    int c1 = -1;
+    int c2 = -1;
+    REQUIRE(f.timeline->requestClipInsertion(color, v1, 0, c1));
+    REQUIRE(f.timeline->requestItemResize(c1, 100, true, true) == 100);
+    REQUIRE(f.timeline->requestClipInsertion(color, v1, 100, c2));
+    REQUIRE(f.timeline->requestItemResize(c2, 100, true, true) == 100);
+    REQUIRE(f.timeline->mixClip(c2));
+    SequenceTextSession s(f.timeline);
+    const SequenceCutPlan plan = s.planDelete({1}, 2);
+    CHECK(plan.spans.isEmpty());
+    CHECK(plan.skippedInMix == QVector<int>{1});
+    // A word away from the mix is still cut
+    CHECK(s.planDelete({3}, 2).spans == QVector<QPair<int, int>>{{182, 300}});
+}

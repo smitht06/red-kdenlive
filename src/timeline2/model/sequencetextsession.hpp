@@ -52,6 +52,12 @@ public:
     /** @brief The clip session with group tag @p tag, nullptr if none */
     TextEditSession *clipSession(const QString &tag);
 
+    /** @brief The cuts that delete visibleWords()[@p visibleIndexes]: each run of deleted words is cut from the end of the previous
+     *  remaining word plus @p margin, or the start of the piece holding the run's first word if later, to the start of the next
+     *  remaining word minus @p margin, or the end of the piece holding its last word if earlier. A run whose cut would cross a
+     *  mix on any track is kept. */
+    SequenceCutPlan planDelete(const QVector<int> &visibleIndexes, int margin) const;
+
     std::shared_ptr<TimelineItemModel> timeline() const override;
     QVector<VisibleWord> visibleWords() const override;
     const TranscriptWord &wordOf(const VisibleWord &word) const override;
@@ -73,4 +79,6 @@ private:
     std::vector<std::unique_ptr<TextEditSession>> m_clips;
     /** @brief True when @p clipId is a bleep clip */
     bool isBleep(int clipId) const;
+    /** @brief Same-track mix regions of every track, as timeline frames */
+    QVector<QPair<int, int>> mixRegions() const;
 };

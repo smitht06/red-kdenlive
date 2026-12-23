@@ -28,6 +28,82 @@ bool SequenceTextSession::isTranscribable(ClipType::ProducerType type, bool hasA
     return hasAudio && type != ClipType::Playlist && type != ClipType::Timeline;
 }
 
+QVector<QPair<int, int>> SequenceTextSession::mixRegions() const
+{
+    QVector<QPair<int, int>> regions;
+    for (const auto &entry : m_timeline->m_allClips) {
+        const int tid = m_timeline->getClipTrackId(entry.first);
+        if (tid < 0) {
+            continue;
+        }
+        const auto mixes = m_timeline->getTrackById_const(tid)->getMixInfo(entry.first);
+        if (mixes.first.firstClipId > -1) {
+            regions << qMakePair(mixes.first.secondClipInOut.first, mixes.first.firstClipInOut.second);
+        }
+    }
+    return regions;
+}
+
+SequenceCutPlan SequenceTextSession::planDelete(const QVector<int> &visibleIndexes, int margin) const
+{
+    SequenceCutPlan plan;
+    const auto words = visibleWords();
+    const auto mixes = mixRegions();
+    QVector<bool> deleted(words.size(), false);
+    for (int index : visibleIndexes) {
+        if (index >= 0 && index < words.size()) {
+            deleted[index] = true;
+        }
+    }
+    QVector<QPair<int, int>> cuts;
+    for (int i = 0; i < words.size(); ++i) {
+        if (!deleted.at(i)) {
+            continue;
+        }
+        int j = i;
+        while (j + 1 < words.size() && deleted.at(j + 1)) {
+            ++j;
+        }
+        const int firstPiece = words.at(i).audioClipId;
+        const int lastPiece = words.at(j).audioClipId;
+        int from = m_timeline->getClipPosition(firstPiece);
+        int to = m_timeline->getClipPosition(lastPiece) + m_timeline->getClipPlaytime(lastPiece);
+        if (i > 0) {
+            from = std::max(from, words.at(i - 1).end + margin);
+        }
+        if (j + 1 < words.size()) {
+            to = std::min(to, words.at(j + 1).start - margin);
+        }
+        const bool inMix = std::any_of(mixes.cbegin(), mixes.cend(), [from, to](const QPair<int, int> &m) { return from < m.second && to > m.first; });
+        if (inMix) {
+            for (int k = i; k <= j; ++k) {
+                plan.skippedInMix << k;
+            }
+        } else if (to > from) {
+            cuts << qMakePair(from, to);
+        }
+        i = j;
+    }
+    std::sort(cuts.begin(), cuts.end());
+    for (const auto &cut : std::as_const(cuts)) {
+        if (!plan.spans.isEmpty() && cut.first <= plan.spans.last().second) {
+            plan.spans.last().second = std::max(plan.spans.last().second, cut.second);
+        } else {
+            plan.spans << cut;
+        }
+    }
+    if (!plan.spans.isEmpty()) {
+        const int start = plan.spans.first().first;
+        for (int tid : m_timeline->getAllTracksIds()) {
+            if (m_timeline->getTrackById_const(tid)->isLocked() && !m_timeline->getItemsInRange(tid, start, -1, true).empty()) {
+                plan.lockedTrack = tid;
+                break;
+            }
+        }
+    }
+    return plan;
+}
+
 std::shared_ptr<TimelineItemModel> SequenceTextSession::timeline() const
 {
     return m_timeline;
