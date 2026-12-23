@@ -1,0 +1,139 @@
+# SPDX-FileCopyrightText: 2026 EditSyn authors
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+"""The Linux .deb's staging tree (packaging/release/build_deb.py), built from a fake AppDir.
+dpkg-deb never runs here."""
+
+import os
+import re
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
+
+import build_deb  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+APP_ID = "io.github.smitht06.EditSyn"
+SIZES = (16, 22, 32, 48, 64, 128, 256, 512)
+
+
+def desktop_value(text: str, key: str) -> str:
+    """The value of KEY in the [Desktop Entry] group of a desktop file."""
+    group = None
+    for line in text.splitlines():
+        if line.startswith("["):
+            group = line
+        elif group == "[Desktop Entry]" and line.startswith(key + "="):
+            return line[len(key) + 1:]
+    raise KeyError(key)
+
+
+class StagingTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.appdir = self.tmp / "appdir"
+        (self.appdir / "usr" / "bin").mkdir(parents=True)
+        (self.appdir / "AppRun").write_text("#!/bin/sh\n")
+        (self.appdir / "AppRun").chmod(0o755)
+        (self.appdir / "usr" / "bin" / "kdenlive").write_bytes(b"\x7fELF")
+        (self.appdir / "usr" / "lib").mkdir()
+        (self.appdir / "usr" / "lib" / "libfoo.so.1").write_bytes(b"\x7fELF")
+        (self.appdir / "usr" / "lib" / "libfoo.so").symlink_to("libfoo.so.1")
+
+    def stage(self, version="0.1.0") -> Path:
+        staging = self.tmp / "staging"
+        build_deb.build_staging(self.appdir, version, staging)
+        return staging
+
+    def test_rp6_command_menu_and_icon(self):
+        staging = self.stage()
+        self.assertTrue((staging / "opt" / "editsyn" / "AppRun").is_file())
+        self.assertTrue((staging / "opt" / "editsyn" / "usr" / "lib" / "libfoo.so").is_symlink())
+
+        launcher = staging / "usr" / "bin" / "editsyn"
+        self.assertIn('exec /opt/editsyn/AppRun "$@"', launcher.read_text())
+        self.assertTrue(launcher.stat().st_mode & stat.S_IXOTH)
+
+        desktop = (staging / "usr" / "share" / "applications" / f"{APP_ID}.desktop").read_text()
+        kdenlive = (ROOT / "data" / "org.kde.kdenlive.desktop").read_text()
+        self.assertEqual(desktop_value(desktop, "Name"), "EditSyn")
+        self.assertEqual(desktop_value(desktop, "Exec"), "editsyn %F")
+        self.assertEqual(desktop_value(desktop, "Icon"), APP_ID)
+        self.assertEqual(desktop_value(desktop, "MimeType"), desktop_value(kdenlive, "MimeType"))
+
+        for size in SIZES:
+            icon = staging / "usr" / "share" / "icons" / "hicolor" / f"{size}x{size}" / "apps" / f"{APP_ID}.png"
+            source = ROOT / "data" / "icons" / f"{size}-apps-kdenlive.png"
+            self.assertEqual(icon.read_bytes(), source.read_bytes(), size)
+
+        control = (staging / "DEBIAN" / "control").read_text()
+        self.assertIn("Package: editsyn\n", control)
+        self.assertIn("Version: 0.1.0\n", control)
+        self.assertIn("Architecture: amd64\n", control)
+        self.assertNotIn("__", control)
+        depends = [line for line in control.splitlines() if line.startswith("Depends: ")]
+        self.assertEqual(len(depends), 1)
+        self.assertTrue(depends[0].startswith("Depends: libc6 (>= 2.34)"), depends[0])
+
+        copyright_file = staging / "usr" / "share" / "doc" / "editsyn" / "copyright"
+        self.assertEqual(copyright_file.read_text(), (ROOT / "COPYING").read_text())
+
+    def test_rp7_no_file_a_distro_kdenlive_owns(self):
+        staging = self.stage()
+        allowed_files = {
+            "usr/bin/editsyn",
+            f"usr/share/applications/{APP_ID}.desktop",
+        } | {f"usr/share/icons/hicolor/{s}x{s}/apps/{APP_ID}.png" for s in SIZES}
+        paths = []
+        for dirpath, dirnames, filenames in os.walk(staging):
+            for name in filenames + [d for d in dirnames if (Path(dirpath) / d).is_symlink()]:
+                paths.append((Path(dirpath) / name).relative_to(staging).as_posix())
+        self.assertTrue(paths)
+        for path in paths:
+            if path.startswith(("DEBIAN/", "opt/editsyn/", "usr/share/doc/editsyn/")):
+                continue
+            self.assertIn(path, allowed_files)
+
+    def test_rp17_purge_keeps_user_settings(self):
+        staging = self.stage()
+        self.assertEqual(sorted(os.listdir(staging / "DEBIAN")), ["control"])
+
+    def test_rc_version(self):
+        staging = self.stage("0.1.1rc1")
+        self.assertIn("Version: 0.1.1~rc1\n", (staging / "DEBIAN" / "control").read_text())
+        out = self.tmp / "out"
+        self.assertEqual(build_deb.deb_path(out, "0.1.1rc1"), out / "editsyn-0.1.1rc1-linux-x86_64.deb")
+
+    def test_restaging_starts_clean(self):
+        staging = self.stage()
+        (staging / "stale.txt").write_text("old")
+        self.stage("0.2.0")
+        self.assertFalse((staging / "stale.txt").exists())
+
+    def test_missing_appdir_is_named(self):
+        with self.assertRaisesRegex(FileNotFoundError, "AppRun"):
+            build_deb.build_staging(self.tmp / "missing", "0.1.0", self.tmp / "staging")
+
+
+def craft_pins(script: str) -> dict:
+    """The CRAFTMASTER_REV and CRAFT_CI_REV a build script pins."""
+    return dict(re.findall(r"^(CRAFTMASTER_REV|CRAFT_CI_REV)=([0-9a-f]{40})$", script, re.M))
+
+
+class BuildScriptTest(unittest.TestCase):
+    def test_linux_and_mac_builds_pin_the_same_craft(self):
+        ci = ROOT / "packaging" / "ci"
+        mac = craft_pins((ci / "build-macos.sh").read_text())
+        linux = craft_pins((ci / "build-linux.sh").read_text())
+        self.assertEqual(sorted(mac), ["CRAFTMASTER_REV", "CRAFT_CI_REV"])
+        self.assertEqual(linux, mac)
+        self.assertNotEqual(craft_pins("CRAFTMASTER_REV=" + "0" * 40 + "\n"), mac)
+
+
+if __name__ == "__main__":
+    unittest.main()

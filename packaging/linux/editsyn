@@ -1,0 +1,4 @@
+#!/bin/sh
+# /usr/bin/editsyn: start the AppImage contents the .deb installs in /opt/editsyn.
+# AppRun sets up the bundled Qt, KDE and MLT paths from its own location.
+exec /opt/editsyn/AppRun "$@"

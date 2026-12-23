@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=EditSyn
+GenericName=Video Editor
+Comment=Video editor based on Kdenlive
+Exec=editsyn %F
+Icon=io.github.smitht06.EditSyn
+Terminal=false
+StartupWMClass=kdenlive
+MimeType=application/x-kdenlive;application/vnd.mlt+xml;video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/3gpp;video/3gpp2;audio/mpeg;audio/ogg;audio/flac;audio/wav;audio/mp4;audio/x-matroska;image/gif;image/jpeg;image/png;image/webp;
+Categories=Qt;KDE;AudioVideo;AudioVideoEditing;
+Keywords=editing;video;audio;mlt;kdenlive;
