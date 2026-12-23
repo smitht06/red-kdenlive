@@ -117,6 +117,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertLess(image, build)
         self.assertRegex(run_of(steps[build]), r"docker run [^\n]*\\\n(?:[^\n]*\\\n)*\s*editsyn-craft-alma9 \\")
         self.assertNotIn("invent-registry.kde.org", WORKFLOW.read_text())
+        # KDE's servers refuse GitHub's runners: each build first checks what it downloads from.
+        self.assertLess(index_of(steps, "packaging/ci/check-sources.sh"), image)
+        mac_steps = mac["steps"]
+        self.assertLess(index_of(mac_steps, "packaging/ci/check-sources.sh"), index_of(mac_steps, "packaging/ci/build-macos.sh"))
         self.assertIn("build_deb.py", all_text(linux))
         self.assertIn("--licences", all_text(linux))
         uploads = {job: [(s["with"]["name"], s.get("if")) for s in self.jobs[job]["steps"]

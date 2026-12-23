@@ -157,8 +157,8 @@ class StagingTest(unittest.TestCase):
 
 
 def craft_pins(script: str) -> dict:
-    """The CRAFTMASTER_REV and CRAFT_CI_REV a build script pins."""
-    return dict(re.findall(r"^(CRAFTMASTER_REV|CRAFT_CI_REV)=([0-9a-f]{40})$", script, re.M))
+    """The CraftMaster (and any craft-ci) URL and revision a build script pins."""
+    return dict(re.findall(r"^(CRAFTMASTER_URL|CRAFTMASTER_REV|CRAFT_CI_URL|CRAFT_CI_REV)=(\S+)$", script, re.M))
 
 
 class BuildScriptTest(unittest.TestCase):
@@ -166,7 +166,11 @@ class BuildScriptTest(unittest.TestCase):
         ci = ROOT / "packaging" / "ci"
         mac = craft_pins((ci / "build-macos.sh").read_text())
         linux = craft_pins((ci / "build-linux.sh").read_text())
-        self.assertEqual(sorted(mac), ["CRAFTMASTER_REV", "CRAFT_CI_REV"])
+        # invent.kde.org refuses GitHub's runners: CraftMaster comes from KDE's GitHub mirror,
+        # and craft-ci (no mirror) is replaced by packaging/craft/CraftConfig.ini.
+        self.assertEqual(sorted(mac), ["CRAFTMASTER_REV", "CRAFTMASTER_URL"])
+        self.assertEqual(mac["CRAFTMASTER_URL"], "https://github.com/KDE/craftmaster.git")
+        self.assertRegex(mac["CRAFTMASTER_REV"], r"^[0-9a-f]{40}$")
         self.assertEqual(linux, mac)
         self.assertNotEqual(craft_pins("CRAFTMASTER_REV=" + "0" * 40 + "\n"), mac)
 

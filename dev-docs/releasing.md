@@ -14,7 +14,10 @@ release fails.
    Craft image from KDE's recipe, copied into `packaging/ci/alma9`: KDE's registry
    refuses GitHub's runners. To follow a change KDE makes to it, copy their
    `craft-appimage-alma9` Dockerfile and build.sh from invent.kde.org/sysadmin/ci-images
-   again. Each first checks
+   again. For the same reason Craft and its blueprints come from KDE's GitHub mirror
+   (github.com/KDE), and KDE's CI settings for Craft are in
+   `packaging/craft/CraftConfig.ini`. Each job first runs `packaging/ci/check-sources.sh`,
+   which fails in seconds, naming the server, if one the build needs refuses the runner. Each first checks
    that the tag matches `EDITSYN_VERSION` in CMakeLists.txt (step **Version**). On a
    tag, the Mac app and DMG are signed with the Developer ID and notarized by Apple.
 2. `smoke-mac` and `smoke-linux` install those packages (Linux in a clean Ubuntu

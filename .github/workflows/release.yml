@@ -62,6 +62,10 @@ jobs:
           APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
         run: python3 packaging/release/mac_package.py check-secrets
 
+      # KDE's servers refuse GitHub's runners; fail in seconds if a source the build needs does.
+      - name: Download sources reachable
+        run: bash packaging/ci/check-sources.sh
+
       - name: Disk space
         run: df -h "$RUNNER_TEMP"
 
@@ -199,6 +203,10 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h /
+
+      # KDE's servers refuse GitHub's runners; fail in seconds if a source the build needs does.
+      - name: Download sources reachable
+        run: bash packaging/ci/check-sources.sh
 
       # KDE's registry refuses GitHub's runners, so KDE's AlmaLinux 9 image (glibc 2.34, so
       # the .deb runs on Ubuntu 22.04 and later) is built here from KDE's own recipe.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build EditSyn.app on Apple Silicon the way KDE's CI builds Kdenlive: KDE Craft
-# with KDE's prebuilt cache, driven by CraftMaster and KDE's craft-ci config
-# (gitlab-templates/blocks/macos-base.yml), building this checkout through the
-# editsyn/editsyn blueprint.
+# with KDE's prebuilt cache, driven by CraftMaster and KDE's craft-ci settings
+# (gitlab-templates/blocks/macos-base.yml; the settings are in packaging/craft/CraftConfig.ini),
+# building this checkout through the editsyn/editsyn blueprint.
 #
 #   packaging/ci/build-macos.sh SRC WORK
 #
@@ -21,13 +21,19 @@ mkdir -p "$2"
 WORK=$(cd "$2" && pwd -P)
 PYTHON=${PYTHON:-python3}
 
-# KDE's tips on 2026-12-23. Move both together, after a local or CI build passes.
-CRAFTMASTER_URL=https://invent.kde.org/packaging/craftmaster.git
+# KDE's tip on 2026-12-23. Move it after a local or CI build passes; build-linux.sh pins
+# the same. KDE's craft-ci settings are in packaging/craft/CraftConfig.ini.
+CRAFTMASTER_URL=https://github.com/KDE/craftmaster.git
 CRAFTMASTER_REV=8a19d8fcab223b8b27126d98a46ed824b5948665
-CRAFT_CI_URL=https://invent.kde.org/sysadmin/craft-ci.git
-CRAFT_CI_REV=a917c0dfcb9870a07156a9b01a8b40c7a02ce622
 
 export LANG=en_US.UTF-8
+
+# KDE's servers (invent.kde.org) refuse GitHub's runners: every clone of KDE's packaging
+# repositories, by this script, CraftMaster or Craft (Craft, its blueprints), comes from KDE's
+# GitHub mirror instead. Set in the environment, so no git config file changes.
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=url.https://github.com/KDE/.insteadOf
+export GIT_CONFIG_VALUE_0=https://invent.kde.org/packaging/
 
 clone_pinned() { # URL DIR REV
     if [ ! -d "$2/.git" ]; then
@@ -37,14 +43,13 @@ clone_pinned() { # URL DIR REV
     git -C "$2" checkout --quiet --detach "$3"
 }
 clone_pinned "$CRAFTMASTER_URL" "$WORK/craftmaster" "$CRAFTMASTER_REV"
-clone_pinned "$CRAFT_CI_URL" "$WORK/craft-ci" "$CRAFT_CI_REV"
 
 # CraftMaster puts the Craft root in WORK/macos-arm-clang (Root defaults to the
 # folder that holds craftmaster/). --targets: KDE writes --target, which only
 # works through argparse's prefix matching.
 craftmaster() {
     "$PYTHON" "$WORK/craftmaster/CraftMaster.py" \
-        --config "$WORK/craft-ci/qt6/CraftConfig.ini" \
+        --config "$SRC/packaging/craft/CraftConfig.ini" \
         --config-override "$SRC/packaging/craft/editsyn.ini" \
         --variables "EditSynSrc=$SRC" \
         --targets macos-arm-clang "$@"
