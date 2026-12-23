@@ -227,6 +227,8 @@ private:
     SpeechEngine m_timelineEngine{SpeechEngine::None};
     QAction *m_stopTranscription{nullptr};
     QMetaObject::Connection m_newClipsConnection;
+    /** @brief Set when the user stopped the sequence transcription or it failed: edits must not restart it */
+    bool m_transcriptionStopped{false};
     QTimer m_newClipsTimer;
     QByteArray m_timelineOutput;
     QTemporaryFile m_timelineWav;

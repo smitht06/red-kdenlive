@@ -13,13 +13,21 @@
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
 #include "sequencefixture.hpp"
+#include "timeline2/model/builders/meltBuilder.hpp"
 #include "timeline2/model/sequencetextsession.hpp"
 #include "timeline2/model/texteditsession.hpp"
 #include "timeline2/model/timelinefunctions.hpp"
+#include "timeline2/model/timelineitemmodel.hpp"
 
 #include <KLocalizedString>
 
 namespace {
+QStringList g_messages;
+void captureMessage(QtMsgType, const QMessageLogContext &, const QString &message)
+{
+    g_messages << message;
+}
+
 QStringList texts(SequenceTextSession &s)
 {
     QStringList result;
@@ -554,4 +562,55 @@ TEST_CASE("SQ-29 remove silence cuts only where no speech track has a word", "[s
     }
     // Kept: a 25-35, x 100-110, b 200-210
     CHECK(total == 30);
+}
+
+TEST_CASE("SQ-6 the ticks survive reloading the sequence", "[sequencetext]")
+{
+    SequenceFixture f;
+    f.insertAudio(f.clipSaying({QStringLiteral("one")}), f.audioTracks.at(0), 0);
+    f.insertAudio(f.clipSaying({QStringLiteral("two")}), f.audioTracks.at(1), 0);
+    {
+        SequenceTextSession s(f.timeline);
+        s.setSpeechTrack(f.audioTracks.at(1), false);
+    }
+    auto reloaded = TimelineItemModel::construct(QUuid::createUuid(), f.undoStack);
+    REQUIRE(constructTimelineFromTractor(reloaded, nullptr, *f.timeline->tractor(), QString()));
+    const QString property = QString::fromUtf8(SequenceTextSession::speechProperty);
+    QMap<int, QString> ticks;
+    for (int tid : reloaded->getTracksIds(true)) {
+        ticks.insert(reloaded->getTrackPosition(tid), reloaded->getTrackProperty(tid, property).toString());
+    }
+    CHECK(ticks.value(f.timeline->getTrackPosition(f.audioTracks.at(0))) == QLatin1String("1"));
+    CHECK(ticks.value(f.timeline->getTrackPosition(f.audioTracks.at(1))) == QLatin1String("0"));
+    reloaded.reset();
+}
+
+TEST_CASE("SQ-7 a clip without words that starts before another clip's first word comes before that clip", "[sequencetext]")
+{
+    SequenceFixture f;
+    // First word at 25
+    f.insertAudio(f.clipSaying({QStringLiteral("hello")}), f.audioTracks.at(0), 0);
+    const QString music = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    f.insertAudio(music, f.audioTracks.at(1), 10);
+    SequenceTextSession s(f.timeline);
+    const auto dividers = s.dividers();
+    REQUIRE(dividers.size() == 2);
+    CHECK(dividers.at(0).firstWord == -1);
+    CHECK(dividers.at(0).frame == 10);
+    CHECK(dividers.at(1).firstWord == 0);
+}
+
+TEST_CASE("Deleting the last words of the sequence shows no error", "[sequencetext]")
+{
+    SequenceFixture f;
+    const int clip = f.insertAudio(f.clipSaying({QStringLiteral("hello"), QStringLiteral("world")}), f.audioTracks.at(0), 0, 200);
+    SequenceTextSession s(f.timeline);
+    QString message;
+    g_messages.clear();
+    QtMessageHandler previous = qInstallMessageHandler(captureMessage);
+    const auto result = s.deleteWords({1}, 2, i18n("Delete words"), message);
+    qInstallMessageHandler(previous);
+    REQUIRE(result == TextEditResult::Done);
+    CHECK(f.timeline->getClipPlaytime(clip) == 37);
+    CHECK_FALSE(g_messages.join(QLatin1Char('\n')).contains(i18n("No clip selected")));
 }

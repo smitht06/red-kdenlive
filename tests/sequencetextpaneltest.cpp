@@ -12,15 +12,18 @@
 
 #include <KActionCollection>
 #include <KLocalizedString>
+#include <KMessageWidget>
 #include <QAction>
 #include <QPushButton>
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QEventLoop>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QTextDocument>
 #include <QTextEdit>
+#include <QTimer>
 #include <QToolButton>
 
 namespace {
@@ -143,4 +146,29 @@ TEST_CASE("SQ-3 per-clip Edit by Text still ripples only the clip's own tracks",
     REQUIRE(single.deleteWords({1}, 0, i18n("Delete words"), message) == TextEditResult::Done);
     CHECK(f.timeline->getClipPosition(music) == 300);
     CHECK(f.timeline->getClipPlaytime(music) == 500);
+}
+
+TEST_CASE("SQ-13 a stopped or failed transcription does not restart when the sequence is edited", "[sequencetext]")
+{
+    SequenceFixture f;
+    // No transcript: the sequence needs transcribing
+    const QString untranscribed = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500);
+    f.insertAudio(untranscribed, f.audioTracks.at(0), 0);
+    TextBasedEdit edit;
+    auto *panel = edit.findChild<TimelineTextPanel *>();
+    REQUIRE(panel);
+    edit.openSequence(f.timeline);
+    // With a speech engine the job runs and Stop is offered; without one the transcription fails at once
+    const auto actions = panel->message()->actions();
+    if (!actions.isEmpty() && actions.first()->text() == i18n("Stop")) {
+        actions.first()->trigger();
+    } else {
+        REQUIRE(panel->message()->text() == i18n("Please configure speech to text."));
+    }
+    panel->showMessage(QStringLiteral("sentinel"), KMessageWidget::Information);
+    f.insertAudio(KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), f.binModel, 500), f.audioTracks.at(0), 600);
+    QEventLoop loop;
+    QTimer::singleShot(800, &loop, &QEventLoop::quit);
+    loop.exec();
+    CHECK(panel->message()->text() == QLatin1String("sentinel"));
 }

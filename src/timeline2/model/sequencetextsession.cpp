@@ -311,7 +311,7 @@ QVector<ClipDivider> SequenceTextSession::dividers() const
     QVector<ClipDivider> result;
     int next = 0;
     for (const auto &run : std::as_const(runs)) {
-        while (next < wordless.size() && wordless.at(next).frame <= run.frame) {
+        while (next < wordless.size() && wordless.at(next).frame <= words.at(run.firstWord).start) {
             result << wordless.at(next++);
         }
         result << run;
@@ -355,7 +355,13 @@ bool SequenceTextSession::cutInto(const QVector<QPair<int, int>> &spans, EditLog
             continue;
         }
         bool ok = log.record([&](Fun &undo, Fun &redo) {
-            return TimelineFunctions::extractZoneWithUndo(m_timeline, tracks, QPoint(from, to), false, -1, {}, undo, redo, false);
+            if (!TimelineFunctions::extractZoneWithUndo(m_timeline, tracks, QPoint(from, to), true, -1, {}, undo, redo, false)) {
+                return false;
+            }
+            // Closing the gap with nothing after it would report "No clip selected"
+            const bool follows =
+                std::any_of(tracks.cbegin(), tracks.cend(), [&](int tid) { return !m_timeline->getItemsInRange(tid, to - 1, -1, true).empty(); });
+            return !follows || TimelineFunctions::removeSpace(m_timeline, QPoint(from, to), undo, redo, tracks, false);
         });
         if (ok) {
             ok = log.record([&](Fun &undo, Fun &redo) { return cutGuides(from, to, fps, undo, redo); });

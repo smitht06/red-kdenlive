@@ -230,6 +230,10 @@ bool constructTimelineFromTractor(const std::shared_ptr<TimelineItemModel> &time
             timeline->setTrackProperty(tid, QStringLiteral("kdenlive:thumbs_format"), track->get("kdenlive:thumbs_format"));
             timeline->setTrackProperty(tid, QStringLiteral("kdenlive:audio_rec"), track->get("kdenlive:audio_rec"));
             timeline->setTrackProperty(tid, QStringLiteral("kdenlive:timeline_active"), track->get("kdenlive:timeline_active"));
+            // Speech Editor ticks: absent means the track was never seen, so only copy a stored value
+            if (const QString speech = QString::fromUtf8(track->get("kdenlive:textedit_speech")); !speech.isEmpty()) {
+                timeline->setTrackProperty(tid, QStringLiteral("kdenlive:textedit_speech"), speech);
+            }
             break;
         }
         case mlt_service_playlist_type: {
@@ -486,6 +490,10 @@ bool constructTimelineFromMelt(const std::shared_ptr<TimelineItemModel> &timelin
             timeline->setTrackProperty(tid, QStringLiteral("kdenlive:thumbs_format"), track->get("kdenlive:thumbs_format"));
             timeline->setTrackProperty(tid, QStringLiteral("kdenlive:audio_rec"), track->get("kdenlive:audio_rec"));
             timeline->setTrackProperty(tid, QStringLiteral("kdenlive:timeline_active"), track->get("kdenlive:timeline_active"));
+            // Speech Editor ticks: absent means the track was never seen, so only copy a stored value
+            if (const QString speech = QString::fromUtf8(track->get("kdenlive:textedit_speech")); !speech.isEmpty()) {
+                timeline->setTrackProperty(tid, QStringLiteral("kdenlive:textedit_speech"), speech);
+            }
             break;
         }
         case mlt_service_playlist_type: {

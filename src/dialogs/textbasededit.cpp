@@ -1821,11 +1821,15 @@ void TextBasedEdit::setupTimelineMode()
     m_stopTranscription = new QAction(QIcon::fromTheme(QStringLiteral("process-stop")), i18n("Stop"), this);
     connect(m_stopTranscription, &QAction::triggered, this, [this]() {
         stopTimelineJob();
+        m_transcriptionStopped = true;
         m_timelinePanel->hideMessage();
         m_timelinePanel->refresh();
     });
     connect(m_timelinePanel, &TimelineTextPanel::installWhisperRequested, m_speechConfig, &QAction::trigger);
-    connect(m_timelinePanel, &TimelineTextPanel::transcribeRequested, this, &TextBasedEdit::transcribeTimelineClip);
+    connect(m_timelinePanel, &TimelineTextPanel::transcribeRequested, this, [this]() {
+        m_transcriptionStopped = false;
+        transcribeTimelineClip();
+    });
     connect(m_timelinePanel, &TimelineTextPanel::loadSelectedRequested, this, [this]() {
         TimelineWidget *current = pCore->window() ? pCore->window()->getCurrentTimeline() : nullptr;
         if (!current || !current->model()) {
@@ -1931,6 +1935,7 @@ void TextBasedEdit::openSequence(const std::shared_ptr<TimelineItemModel> &timel
         connect(monitor->getControllerProxy(), &MonitorProxy::positionChanged, m_timelinePanel, &TimelineTextPanel::setPlayhead, Qt::UniqueConnection);
     }
     m_timelinePanel->setSession(std::make_unique<SequenceTextSession>(timeline));
+    m_transcriptionStopped = false;
     // Clips dropped on a speech track later are transcribed too
     m_newClipsConnection = connect(timeline.get(), &QAbstractItemModel::rowsInserted, &m_newClipsTimer, qOverload<>(&QTimer::start));
     transcribeTimelineClip();
@@ -1976,6 +1981,9 @@ void TextBasedEdit::queueNewClips()
         return;
     }
     sequence->sync();
+    if (m_transcriptionStopped) {
+        return;
+    }
     m_timelineQueue.rebuild(sequence);
     if (!m_timelineQueue.isEmpty() && (!m_timelineJob || m_timelineJob->state() == QProcess::NotRunning)) {
         transcribeTimelineClip();
@@ -2009,6 +2017,7 @@ void TextBasedEdit::transcribeTimelineClip()
     if (engine == SpeechEngine::None) {
         m_timelinePanel->showMessage(i18n("Please configure speech to text."), KMessageWidget::Warning, m_speechConfig);
         m_timelineQueue.stop();
+        m_transcriptionStopped = true;
         return;
     }
     if (engine == SpeechEngine::Whisper) {
@@ -2081,6 +2090,7 @@ void TextBasedEdit::transcribeNextRange()
             m_timelinePanel->showMessage(i18n("Speech recognition failed."), KMessageWidget::Warning, m_logAction);
             m_errorString = QString::fromUtf8(m_timelineJob->readAllStandardError());
             m_timelineQueue.stop();
+            m_transcriptionStopped = true;
             return;
         }
         m_timelineOutput.append(m_timelineJob->readAllStandardOutput());
