@@ -314,11 +314,12 @@ jobs:
 
       # A library the bundle leaves to the system that the Depends line does not pull in.
       # sed -n, not grep: under the step's pipefail, grep finding nothing (the healthy case)
-      # would fail the step.
+      # would fail the step. ldd exits 1 on a file that is not an ELF object (an executable
+      # script, say), which is no missing library: "|| true" keeps that from failing the step.
       - name: No missing system library
         run: |
           missing=$(find /opt/editsyn -type f \( -name '*.so' -o -name '*.so.*' -o -perm -u+x \) | while read -r f; do
-            ldd "$f" 2>/dev/null | sed -n "/not found/s|^|$f: |p"
+            { ldd "$f" 2>/dev/null || true; } | sed -n "/not found/s|^|$f: |p"
           done)
           if [ -n "$missing" ]; then
             echo "$missing"

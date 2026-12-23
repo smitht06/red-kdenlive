@@ -173,18 +173,25 @@ class WorkflowTest(unittest.TestCase):
 
     def test_rp8_ldd_check_runs(self):
         # Run the step itself, as GitHub runs a bash step (-e and pipefail), with a stand-in ldd
-        # and a stand-in /opt/editsyn: a healthy bundle passes, a missing library fails.
+        # and a stand-in /opt/editsyn: a healthy bundle passes, a missing library fails. Like
+        # the real ldd, the stand-in exits 1 on a file that is not an ELF object, such as an
+        # executable script; run 51413462750 failed silently on one.
         steps = self.jobs["smoke-linux"]["steps"]
         script = run_of(steps[index_of(steps, "ldd ")])
-        for missing in ("", "libfoo.so.1"):
-            with self.subTest(missing=missing or "none"), tempfile.TemporaryDirectory() as tmp:
+        for missing, files in (("", ["lib/libeditsyn.so.1"]), ("libfoo.so.1", ["lib/libeditsyn.so.1"]),
+                               ("", ["bin/editsyn-launcher"]), ("", ["lib/libeditsyn.so.1", "bin/editsyn-launcher"])):
+            with self.subTest(missing=missing or "none", files=files), tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)
-                (tmp / "opt" / "lib").mkdir(parents=True)
-                (tmp / "opt" / "lib" / "libeditsyn.so.1").write_text("")
+                for name in files:
+                    path = tmp / "opt" / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("#!/bin/sh\n" if name.startswith("bin/") else "")
+                    path.chmod(0o755 if name.startswith("bin/") else 0o644)
                 (tmp / "bin").mkdir()
                 ldd = tmp / "bin" / "ldd"
                 ldd.write_text(
                     "#!/bin/sh\n"
+                    "if [ \"$(head -c 2 \"$1\")\" = '#!' ]; then printf '\\tnot a dynamic executable\\n' >&2; exit 1; fi\n"
                     "printf '\\tlibc.so.6 => /lib/libc.so.6 (0x1)\\n'\n"
                     f"[ -z '{missing}' ] || printf '\\t{missing} => not found\\n'\n"
                 )
