@@ -150,6 +150,29 @@ class ReleaseShTest(unittest.TestCase):
         self.assertIn("refs/tags/editsyn-v0.1.1", refs)
         self.assertEqual(self.repo.git("rev-parse", "editsyn-v0.1.1^{commit}"), head)
 
+    def test_rp22_publish_commits_inside_a_real_craft_environment(self):
+        # Like ~/CraftRoot/craft/craftenv.sh: reads variables that may be unset, changes
+        # directory, and exports what the pre-commit hook needs (git-clang-format's PATH).
+        craftenv = Path(self._tmp.name) / "craftenv.sh"
+        craftenv.write_text(
+            'if [ -n "$CRAFT_PYTHON_BIN" ]; then echo "user python"; fi\n'
+            'echo "Using Python: stub"\n'
+            'export PS1="(craft) $PS1"\n'
+            "cd /\n"
+            "export EDITSYN_STUB_CRAFT=1\n"
+        )
+        hook = self.repo.path / ".git" / "hooks" / "pre-commit"
+        hook.write_text('#!/bin/sh\n[ "$EDITSYN_STUB_CRAFT" = 1 ] || { echo "hook: not in the Craft env" >&2; exit 1; }\n')
+        hook.chmod(0o755)
+        env = {k: v for k, v in self.repo.env.items() if k not in ("CRAFT_PYTHON_BIN", "PS1")}
+        self.repo.tools("set-version", "0.1.1")
+        result = subprocess.run(["bash", "packaging/release/release.sh", "publish", "0.1.1", "release editsyn-v0.1.1"],
+                                cwd=self.repo.path, env={**env, "EDITSYN_CRAFTENV": str(craftenv)},
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.repo.git("log", "-1", "--format=%s"), "release editsyn-v0.1.1")
+        self.assertIn("refs/tags/editsyn-v0.1.1", self.repo.origin_refs())
+
     def test_publish_refuses_other_changes(self):
         self.repo.tools("set-version", "0.1.1")
         (self.repo.path / "src" / "x.cpp").write_text("int x = 2;\n")

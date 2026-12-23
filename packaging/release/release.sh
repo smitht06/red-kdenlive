@@ -143,8 +143,15 @@ publish() {
         # The pre-commit hook needs git-clang-format, which Craft's environment provides.
         # The environment script changes directory, so come back before committing.
         (
-            # shellcheck disable=SC1090
-            [ -f "$craftenv" ] && source "$craftenv" >/dev/null 2>&1
+            # craftenv.sh reads variables that may be unset and doesn't expect -e or pipefail,
+            # so it runs without them. Only its chatter is dropped: its errors, and the hook's,
+            # still show.
+            if [ -f "$craftenv" ]; then
+                set +eu +o pipefail
+                # shellcheck disable=SC1090
+                source "$craftenv" >/dev/null
+                set -eu -o pipefail
+            fi
             cd "$root"
             git commit -q -m "$message" -- CMakeLists.txt README.md
         )
