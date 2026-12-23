@@ -14,6 +14,46 @@ For more information about Kdenlive's features, tutorials, and community, please
 
 There you can also find downloads for both stable releases and experimental daily builds for Kdenlive.
 
+## Install
+
+EditSyn is this repository's build of Kdenlive. It installs next to a Kdenlive you
+may already have, and shares Kdenlive's settings (`kdenliverc`) and data folders.
+
+**macOS** (Apple silicon, macOS 14.4 or later): install it with Homebrew,
+
+```sh
+brew tap smitht06/editsyn
+brew trust smitht06/editsyn   # Homebrew 7.0.10+ asks you to trust a third-party tap
+brew install smitht06/editsyn/editsyn
+```
+
+or download `editsyn-<version>-macos-arm64.dmg` from
+[Releases](https://github.com/smitht06/red-kdenlive/releases/latest), open it and
+drag EditSyn to Applications. `brew upgrade --cask editsyn` updates it.
+
+**Linux** (x86_64; Ubuntu 22.04+, Debian 12+, Linux Mint 21+): add the apt
+repository once, and `sudo apt update && sudo apt upgrade` keeps EditSyn up to date.
+
+```sh
+curl -fsSL https://editsyn-apt.pages.dev/editsyn.gpg \
+  | sudo gpg --dearmor -o /usr/share/keyrings/editsyn.gpg
+echo "deb [signed-by=/usr/share/keyrings/editsyn.gpg] https://editsyn-apt.pages.dev stable main" \
+  | sudo tee /etc/apt/sources.list.d/editsyn.list
+sudo apt update
+sudo apt install editsyn
+```
+
+It installs to `/opt/editsyn`, with an `editsyn` command and a menu entry.
+
+**Remove**:
+
+```sh
+brew uninstall --cask editsyn   # macOS; add --zap to also trash EditSyn's own caches and saved state
+sudo apt remove editsyn         # Linux
+```
+
+Neither removes Kdenlive's settings or data folders, which EditSyn shares with Kdenlive.
+
 ## Contributing to Kdenlive
 
 Kdenlive is a community-driven project, and we welcome contributions from everyone! There are many ways to contribute beyond coding:
