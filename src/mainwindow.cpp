@@ -4025,8 +4025,8 @@ void MainWindow::checkMaxCacheSize()
         return;
     }
     if (KdenliveSettings::checkForUpdate()) {
-        // Check if the Kdenlive version is very old
-        const QStringList kdenliveVersion = KAboutData::applicationData().version().split(QLatin1Char('.'));
+        // Check if the Kdenlive version is very old (EditSyn: Kdenlive's, not the app's own version)
+        const QStringList kdenliveVersion = QStringLiteral(KDENLIVE_VERSION).split(QLatin1Char('.'));
         if (kdenliveVersion.size() > 2) {
             bool ok;
             int kdenliveYear = kdenliveVersion.at(0).toInt(&ok);
@@ -4045,7 +4045,7 @@ void MainWindow::checkMaxCacheSize()
                             connect(updateAction, &QAction::triggered, this, []() {
                                 QDesktopServices::openUrl(
                                     QUrl(QStringLiteral("https://kdenlive.org/download?utm_campaign=kdenlive_inapp&utm_term=update_reminder&utm_content=%1")
-                                             .arg(KAboutData::applicationData().version())));
+                                             .arg(QStringLiteral(KDENLIVE_VERSION))));
                             });
                             QAction *abortAction = new QAction(i18n("Never check again"), this);
                             connect(abortAction, &QAction::triggered, this, []() { KdenliveSettings::setCheckForUpdate(false); });
