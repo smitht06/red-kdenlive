@@ -127,21 +127,38 @@ def preflight(repo: str) -> None:
             raise SetupError(f"tart pull {IMAGE} failed")
 
 
-def jobs_for(repo: str, label: str) -> tuple[int, int]:
-    """(queued, running) jobs of the repository whose labels include label."""
-    queued = running = 0
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
+RELEASE_EVENTS = ("push", "workflow_dispatch")
+MAX_EMPTY_VMS = 3  # VMs in a row whose runner took no job before the script gives up
+MAX_FAILED_CHECKS = 5  # GitHub or Tart failures in a row before the script gives up
+CAUGHT = (RuntimeError, subprocess.CalledProcessError, json.JSONDecodeError, OSError, KeyError)
+
+
+def release_runs(repo: str):
+    """Running or queued runs of release.yml in this repository, started by a push or by hand.
+    Jobs of other workflows, pull requests and forks never reach a VM, whatever their labels."""
     for status in ("queued", "in_progress"):
         runs = gh_api(f"repos/{repo}/actions/runs?status={status}&per_page=100")
         for workflow_run in runs.get("workflow_runs", []):
-            jobs = gh_api(f"repos/{repo}/actions/runs/{workflow_run['id']}/jobs?filter=latest&per_page=100")
-            for job in jobs.get("jobs", []):
-                if label not in job.get("labels", []):
-                    continue
-                if job["status"] == "queued":
-                    queued += 1
-                elif job["status"] == "in_progress":
-                    running += 1
-    return queued, running
+            if (workflow_run.get("path") == RELEASE_WORKFLOW
+                    and workflow_run.get("event") in RELEASE_EVENTS
+                    and (workflow_run.get("head_repository") or {}).get("full_name") == repo):
+                yield workflow_run
+
+
+def release_jobs(repo: str, label: str) -> list[dict]:
+    jobs = []
+    for workflow_run in release_runs(repo):
+        listed = gh_api(f"repos/{repo}/actions/runs/{workflow_run['id']}/jobs?filter=latest&per_page=100")
+        jobs += [job for job in listed.get("jobs", []) if label in job.get("labels", [])]
+    return jobs
+
+
+def jobs_for(repo: str, label: str) -> tuple[int, int]:
+    """(queued, running) release jobs of the repository whose labels include label."""
+    jobs = release_jobs(repo, label)
+    return (sum(job["status"] == "queued" for job in jobs),
+            sum(job["status"] == "in_progress" for job in jobs))
 
 
 def runner_busy(repo: str, runner_id: int) -> bool | None:
@@ -162,20 +179,61 @@ def stop(proc: subprocess.Popen | None) -> None:
             proc.wait()
 
 
-def serve_one(repo: str, label: str, poll: float, runner_wait: float) -> None:
-    """One VM, one single-use runner, one job; the VM and the runner are removed whatever
-    happens, also on Ctrl-C."""
-    name = VM_PREFIX + secrets.token_hex(4)
-    jit = gh_api(
-        "-X", "POST", f"repos/{repo}/actions/runners/generate-jitconfig",
-        "-f", f"name={name}", "-F", "runner_group_id=1",
-        "-f", f"labels[]={label}", "-f", "work_folder=_work",
-    )
-    runner_id = jit["runner"]["id"]
-    config = jit["encoded_jit_config"]
-    vm = runner = None
-    created = False
+def quietly(step, *args) -> None:
+    """One cleanup step: a failure is reported and the next step still runs."""
     try:
+        step(*args)
+    except Exception as error:  # noqa: BLE001 - cleanup goes on whatever failed
+        say(f"cleanup: {error}")
+
+
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def remove(repo: str, name: str, runner_id: int | None, runner, vm, created: bool) -> None:
+    """Stop and delete the VM and remove its runner. Signals wait until it's done, so a
+    second Ctrl-C can't leave the VM or the runner behind."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    try:
+        quietly(stop, runner)
+        if created:
+            quietly(run, ["tart", "stop", name])
+        quietly(stop, vm)
+        if created:
+            quietly(run, ["tart", "delete", name])
+        if runner_id is not None:
+            quietly(run, ["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/runners/{runner_id}"])
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+
+
+def remove_leftovers(repo: str) -> None:
+    """VMs and offline runners named editsyn-runner-*, left by a run that was killed."""
+    for entry in json.loads(run(["tart", "list", "--format", "json"]).stdout or "[]"):
+        name = entry.get("Name", "")
+        if name.startswith(VM_PREFIX):
+            say(f"removing {name}, left by an earlier run")
+            run(["tart", "stop", name])
+            run(["tart", "delete", name])
+    for runner in gh_api(f"repos/{repo}/actions/runners?per_page=100").get("runners", []):
+        if runner.get("name", "").startswith(VM_PREFIX) and runner.get("status") != "online":
+            run(["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/runners/{runner['id']}"])
+
+
+def serve_one(repo: str, label: str, poll: float, runner_wait: float,
+              done_grace: float, verify_wait: float) -> bool:
+    """One VM, one single-use runner, one job; the VM and the runner are removed whatever
+    happens, also on Ctrl-C. True when the runner took a job."""
+    name = VM_PREFIX + secrets.token_hex(4)
+    vm = runner = runner_id = None
+    created = took_job = False
+    try:
+        jit = gh_api(
+            "-X", "POST", f"repos/{repo}/actions/runners/generate-jitconfig",
+            "-f", f"name={name}", "-F", "runner_group_id=1",
+            "-f", f"labels[]={label}", "-f", "work_folder=_work",
+        )
+        runner_id = jit["runner"]["id"]
         say(f"{name}: cloning a fresh VM")
         if run(["tart", "clone", IMAGE, name]).returncode != 0:
             raise RuntimeError(f"tart clone failed for {name}")
@@ -199,33 +257,44 @@ def serve_one(repo: str, label: str, poll: float, runner_wait: float) -> None:
             ["tart", "exec", "-i", name, "/bin/bash", "-c", START_RUNNER],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
         )
-        runner.stdin.write(config + "\n")
+        runner.stdin.write(jit.pop("encoded_jit_config") + "\n")
         runner.stdin.close()
         started = time.monotonic()
-        took_job = False
+        busy_since = gone_since = None
+        verified = False
         while runner.poll() is None:
             time.sleep(poll)
-            if took_job or time.monotonic() - started < runner_wait:
-                if not took_job and runner_busy(repo, runner_id):
-                    took_job = True
-                    say(f"{name}: running a job")
-                continue
             busy = runner_busy(repo, runner_id)
-            if busy:
-                took_job = True
+            now = time.monotonic()
+            # Its job, among this repository's release jobs (GitHub names the runner on it).
+            try:
+                mine = not verified and any(
+                    job.get("runner_name") == name for job in release_jobs(repo, label))
+            except CAUGHT:
+                mine = False  # a failed check never ends a running job; the next one decides
+            if (busy or mine) and not took_job:
+                took_job, busy_since = True, now
                 say(f"{name}: running a job")
-            elif busy is False and jobs_for(repo, label)[0] == 0:
-                say(f"{name}: its job was taken elsewhere; giving the VM up")
+            if took_job and not verified:
+                # Anything else GitHub routed to the label is stopped with the VM.
+                if mine:
+                    verified = True
+                elif now - busy_since >= verify_wait:
+                    say(f"{name}: the job it was given isn't a release job of {repo}; stopping it")
+                    break
+            if busy is None:
+                gone_since = gone_since or now
+                if now - gone_since >= done_grace:
+                    break  # GitHub removed the single-use runner: its job is over
+            else:
+                gone_since = None  # a failed lookup is not a removed runner
+            if not took_job and now - started >= runner_wait:
+                say(f"{name}: no job reached its runner in {runner_wait:.0f} s; giving the VM up")
                 break
         say(f"{name}: done")
     finally:
-        stop(runner)
-        if created:
-            run(["tart", "stop", name])
-        stop(vm)
-        if created:
-            run(["tart", "delete", name])
-        run(["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/runners/{runner_id}"])
+        remove(repo, name, runner_id, runner, vm, created)
+    return took_job
 
 
 def interrupt(signum, frame):
@@ -240,18 +309,43 @@ def main(argv: list[str] | None = None) -> int:
                         help="exit after this many seconds with no job for the label")
     parser.add_argument("--poll", type=float, default=20, help="seconds between checks")
     parser.add_argument("--runner-wait", type=float, default=600,
-                        help="seconds a runner may wait for a job taken elsewhere")
+                        help="seconds a VM's runner may wait for a job before the VM is given up")
+    parser.add_argument("--done-grace", type=float, default=60,
+                        help="seconds to wait for the VM once GitHub has removed its runner")
+    parser.add_argument("--verify-wait", type=float, default=60,
+                        help="seconds to find the runner's job among the release jobs")
     args = parser.parse_args(argv)
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, interrupt)
+        signal.signal(signal.SIGHUP, interrupt)
     try:
         preflight(args.repo)
+        remove_leftovers(args.repo)
         idle_since = None
+        empty_vms = failed_checks = 0
         while True:
-            queued, running = jobs_for(args.repo, args.label)
-            if queued:
-                serve_one(args.repo, args.label, args.poll, args.runner_wait)
-                idle_since = None
+            try:
+                queued, running = jobs_for(args.repo, args.label)
+                if queued:
+                    took = serve_one(args.repo, args.label, args.poll, args.runner_wait,
+                                     args.done_grace, args.verify_wait)
+                    empty_vms = 0 if took else empty_vms + 1
+                    if empty_vms >= MAX_EMPTY_VMS:
+                        print(f"error: no runner took a job in {MAX_EMPTY_VMS} VMs in a row; "
+                              "check the VM's network and GitHub's status", file=sys.stderr)
+                        return 1
+                    idle_since = None
+                    failed_checks = 0
+                    continue
+                failed_checks = 0
+            except CAUGHT as error:
+                failed_checks += 1
+                say(f"check failed ({failed_checks}/{MAX_FAILED_CHECKS}): {error}")
+                if failed_checks >= MAX_FAILED_CHECKS:
+                    print(f"error: giving up after {MAX_FAILED_CHECKS} failed checks in a row",
+                          file=sys.stderr)
+                    return 1
+                time.sleep(args.poll)
                 continue
             if running:
                 idle_since = None

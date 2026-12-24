@@ -251,6 +251,11 @@ One-time setup:
 3. Leave 100 GiB free: the first run pulls the VM image (about 64 GiB) into `~/.tart`.
 4. `gh auth login` as the repository's owner: the script asks GitHub for the single-use
    runners with that login.
+5. Make GitHub ask before running anyone else's workflows: Settings › Actions › General ›
+   "Approval for running fork pull request workflows from contributors" › **Require
+   approval for all external contributors**. The script already starts VMs only for
+   `release.yml` runs of this repository from a push or a manual run, and stops a VM whose
+   runner was handed any other job; this keeps strangers' jobs from queuing at all.
 
 Switch the Mac jobs to the VM with `gh variable set MAC_RUNNER --body editsyn-tart`,
 and back to GitHub's Macs with `gh variable delete MAC_RUNNER`. Only workflows run

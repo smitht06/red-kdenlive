@@ -84,6 +84,10 @@ elif cmd == "exec" and "-i" not in argv:
     state, _ = update()
     sys.exit(0 if state.get("agent_ready", True) and state["vms"].get(argv[1]) == "running" else 1)
 elif cmd == "exec":
+    vm = argv[2]
+    if update()[0].get("runner_offline"):
+        while True:
+            time.sleep(0.05)
     def take(s):
         for job in s["jobs"]:
             if job["status"] == "queued":
@@ -91,6 +95,7 @@ elif cmd == "exec":
                     job["status"] = "completed"
                     return None
                 job["status"] = "in_progress"
+                job["runner_name"] = vm
                 s["busy"] = True
                 return job["name"]
         return None
@@ -98,18 +103,21 @@ elif cmd == "exec":
     if taken is None:
         while True:
             time.sleep(0.05)
+    def taken_job(s):
+        return next(j for j in s["jobs"] if j["name"] == taken)
     time.sleep(update()[0].get("job_seconds", 0.2))
-    if update()[0].get("runner_hangs"):
+    if update(lambda s: taken_job(s).get("hold"))[1]:
         while True:
             time.sleep(0.05)
     def finish(s):
-        for job in s["jobs"]:
-            if job["name"] == taken:
-                job["status"] = "completed"
+        taken_job(s)["status"] = "completed"
         s["jobs"].extend(s.get("then", {}).pop(taken, []))
         s["busy"] = False
         s["runner_gone"] = True
     update(finish)
+    if update()[0].get("runner_hangs"):
+        while True:
+            time.sleep(0.05)
 elif cmd == "stop":
     update(lambda s: s["vms"].update({argv[1]: "stopped"}) if argv[1] in s["vms"] else None)
 elif cmd == "delete":
@@ -135,7 +143,9 @@ method = argv[argv.index("-X") + 1] if "-X" in argv else "GET"
 path = next(a for a in argv[1:] if a.startswith("repos/"))
 if path.startswith(repo + "/runners/generate-jitconfig") and method == "POST":
     out({"runner": {"id": 7, "name": "x"}, "encoded_jit_config": "''' + JIT + r'''"})
-elif path == repo + "/runners/7" and method == "DELETE":
+elif path.startswith(repo + "/runners/") and method == "DELETE":
+    rid = int(path.rsplit("/", 1)[1])
+    update(lambda s: s.__setitem__("runners", [r for r in s.get("runners", []) if r["id"] != rid]))
     sys.exit(0)
 elif path == repo + "/runners/7":
     if state.get("runner_gone"):
@@ -144,15 +154,31 @@ elif path == repo + "/runners/7":
 elif path.startswith(repo + "/runners"):
     if not state.get("runner_admin", True):
         sys.stderr.write("HTTP 403\n"); sys.exit(1)
-    out({"total_count": 0, "runners": []})
+    listed = state.get("runners", [])
+    out({"total_count": len(listed), "runners": listed})
 elif path.startswith(repo + "/runs?"):
+    def fail(s):
+        if s.get("fail_runs", 0) > 0:
+            s["fail_runs"] -= 1
+            return True
+        return False
+    if update(fail)[1]:
+        sys.stderr.write("HTTP 502\n"); sys.exit(1)
     status = path.split("status=")[1].split("&")[0]
-    open_jobs = [j for j in state["jobs"] if j["status"] != "completed"]
-    run_status = "in_progress" if open_jobs else "completed"
-    out({"workflow_runs": [{"id": 1, "status": run_status}] if run_status == status else []})
-elif path.startswith(repo + "/runs/1/jobs"):
-    out({"jobs": [{"name": j["name"], "status": j["status"], "labels": j.get("labels", ["''' + LABEL + r'''"])}
-                  for j in state["jobs"]]})
+    listed = []
+    for run_id, meta in state.get("runs", {"1": {}}).items():
+        open_jobs = [j for j in state["jobs"] if str(j.get("run", 1)) == run_id and j["status"] != "completed"]
+        if ("in_progress" if open_jobs else "completed") == status:
+            listed.append({"id": int(run_id), "status": status,
+                           "path": meta.get("path", ".github/workflows/release.yml"),
+                           "event": meta.get("event", "push"),
+                           "head_repository": {"full_name": meta.get("head", "''' + REPO + r'''")}})
+    out({"workflow_runs": listed})
+elif "/runs/" in path and "/jobs" in path:
+    run_id = path.split("/runs/")[1].split("/")[0]
+    out({"jobs": [{"name": j["name"], "status": j["status"], "runner_name": j.get("runner_name"),
+                   "labels": j.get("labels", ["''' + LABEL + r'''"])}
+                  for j in state["jobs"] if str(j.get("run", 1)) == run_id]})
 else:
     sys.stderr.write("unexpected " + path + "\n"); sys.exit(3)
 '''
@@ -381,6 +407,118 @@ class MacVmRunnerTest(unittest.TestCase):
         self.assertEqual(h.state()["vms"], {})
         deletes = [c["argv"] for c in h.calls("gh") if "DELETE" in c["argv"]]
         self.assertTrue(deletes)
+
+    def no_vm_left(self, h):
+        self.assertEqual(h.state()["vms"], {}, h.output if hasattr(h, "output") else "")
+
+    def test_review1_runner_that_never_connects_is_given_up(self):
+        """Review 1: a runner that never takes a job (offline in the VM) doesn't keep its VM:
+        after --runner-wait the VM is deleted and a fresh one tried, at most 3 times, then the
+        script exits 1."""
+        h = self.harness(jobs=[job("mac")], runner_offline=True)
+        self.assertEqual(h.main("--runner-wait", "0.3"), 1)
+        self.assertEqual(len(h.tart("clone")), 3)
+        self.assertIn("no runner took a job in 3 VMs", h.output)
+        self.no_vm_left(h)
+
+    def test_review2_runner_hung_after_its_job(self):
+        """Review 2: the job finished and GitHub removed the runner, but tart exec never
+        returns: the VM is given up after --done-grace and the next job still gets served."""
+        h = self.harness(jobs=[job("mac")], then={"mac": [job("smoke-mac")]}, runner_hangs=True)
+        self.assertEqual(h.main("--done-grace", "0.3"), 0)
+        self.assertEqual(len(h.tart("clone")), 2)
+        self.assertTrue(all(j["status"] == "completed" for j in h.state()["jobs"]))
+        self.no_vm_left(h)
+
+    def run_script(self, h, *args):
+        env = dict(os.environ, **h.env)
+        return subprocess.Popen(
+            [sys.executable, str(ROOT / "packaging/ci/mac_vm_runner.py"), "--repo", REPO,
+             "--label", LABEL, "--poll", "0.05", *args],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def wait_busy(self, h):
+        deadline = time.time() + 20
+        while time.time() < deadline and not h.state().get("busy"):
+            time.sleep(0.05)
+        self.assertTrue(h.state().get("busy"), "the fake runner never took the job")
+
+    def test_review3_sigterm_and_sighup_clean_up(self):
+        """Review 3: SIGTERM and SIGHUP (terminal closed) clean up like Ctrl-C."""
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig):
+                tmp = Path(tempfile.mkdtemp(dir=self.tmp))
+                h = Harness(tmp, jobs=[job("mac")], job_seconds=30)
+                proc = self.run_script(h)
+                self.wait_busy(h)
+                proc.send_signal(sig)
+                out, _ = proc.communicate(timeout=30)
+                self.assertEqual(proc.returncode, 130, out)
+                self.no_vm_left(h)
+
+    def test_review3_second_ctrl_c_during_cleanup(self):
+        """Review 3: a second Ctrl-C while cleaning up doesn't cut the cleanup short."""
+        h = self.harness(jobs=[job("mac")], job_seconds=30)
+        proc = self.run_script(h)
+        self.wait_busy(h)
+        proc.send_signal(signal.SIGINT)
+        time.sleep(0.02)
+        proc.send_signal(signal.SIGINT)
+        out, _ = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 130, out)
+        self.no_vm_left(h)
+        deletes = [c["argv"] for c in h.calls("gh") if "DELETE" in c["argv"]]
+        self.assertTrue(deletes, out)
+
+    def test_review3_leftovers_removed_at_start(self):
+        """Review 3: VMs and offline runners left by an earlier crash (editsyn-runner-*) are
+        removed before anything else; other VMs and runners are left alone."""
+        h = self.harness(
+            jobs=[],
+            vms={"editsyn-runner-deadbeef": "stopped", "someone-elses-vm": "stopped"},
+            runners=[{"id": 41, "name": "editsyn-runner-deadbeef", "status": "offline", "busy": False},
+                     {"id": 42, "name": "other-runner", "status": "offline", "busy": False}],
+        )
+        self.assertEqual(h.main(), 0)
+        self.assertEqual(h.state()["vms"], {"someone-elses-vm": "stopped"})
+        self.assertEqual([r["id"] for r in h.state()["runners"]], [42])
+
+    def test_review4_transient_api_errors_are_retried(self):
+        """Review 4: a couple of failed GitHub calls don't end the script."""
+        h = self.harness(jobs=[job("mac")], fail_runs=2)
+        self.assertEqual(h.main(), 0)
+        self.assertEqual(h.state()["jobs"][0]["status"], "completed")
+
+    def test_review4_persistent_api_errors_end_the_script(self):
+        """Review 4: GitHub failing every time ends the script with exit 1 and a reason."""
+        h = self.harness(jobs=[job("mac")], fail_runs=1000)
+        self.assertEqual(h.main(), 1)
+        self.assertIn("giving up after 5 failed checks", h.output)
+        self.assertEqual(h.tart("clone"), [])
+
+    def test_review5_only_release_runs_of_this_repo_are_served(self):
+        """Review 5: a job aimed at the label from another workflow, a pull request or a fork
+        never starts a VM."""
+        for meta in ({"path": ".github/workflows/evil.yml"}, {"event": "pull_request"},
+                     {"head": "someone/fork"}):
+            with self.subTest(meta=meta):
+                tmp = Path(tempfile.mkdtemp(dir=self.tmp))
+                h = Harness(tmp, runs={"5": meta}, jobs=[{"name": "x", "status": "queued", "run": 5}])
+                self.assertEqual(h.main(), 0)
+                self.assertEqual(h.tart("clone"), [])
+
+    def test_review5_runner_given_a_foreign_job_is_stopped(self):
+        """Review 5: when GitHub hands our runner a job that isn't a release job of this
+        repository, the VM is stopped at once; the release job then gets a fresh VM."""
+        h = self.harness(
+            runs={"5": {"event": "pull_request"}, "1": {}},
+            jobs=[{"name": "evil", "status": "queued", "run": 5, "hold": True}, job("mac")],
+        )
+        self.assertEqual(h.main("--verify-wait", "0.3"), 0)
+        self.assertIn("isn't a release job", h.output)
+        self.assertEqual(len(h.tart("clone")), 2)
+        self.assertEqual(next(j for j in h.state()["jobs"] if j["name"] == "mac")["status"], "completed")
+        self.no_vm_left(h)
 
     def test_image_is_pinned(self):
         """D4: the Sequoia Xcode image, pinned by digest."""
