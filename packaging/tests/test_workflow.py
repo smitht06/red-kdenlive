@@ -94,6 +94,45 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(only_on_tag(steps[check]))
         self.assertLess(check, index_of(steps, "build-macos.sh"))
 
+    MAC_RUNS_ON = "${{ vars.MAC_RUNNER != '' && inputs.ref == '' && vars.MAC_RUNNER || 'macos-15' }}"
+
+    @staticmethod
+    def evaluate_mac_runs_on(expression: str, mac_runner: str, ref: str) -> str:
+        """Evaluates the one expression shape the Mac jobs use, `a && b && c || d`, as GitHub
+        does: && and || return an operand, and '' is falsy."""
+        body = expression.removeprefix("${{").removesuffix("}}").strip()
+        chain, fallback = body.split(" || ")
+        values = {"vars.MAC_RUNNER": mac_runner, "inputs.ref": ref}
+
+        def operand(text):
+            text = text.strip()
+            if " != " in text or " == " in text:
+                op = " != " if " != " in text else " == "
+                left, right = text.split(op)
+                same = values[left.strip()] == right.strip().strip("'")
+                return same if op == " == " else not same
+            return values[text] if text in values else text.strip("'")
+
+        value = None
+        for part in chain.split(" && "):
+            value = operand(part)
+            if not value:
+                break
+        return value if value else operand(fallback)
+
+    def test_mv_mac_runner_switch(self):
+        """MV-1, MV-2, MV-3: MAC_RUNNER moves tag and manual Mac jobs to the VM label; a call
+        from kdenlive-update (inputs.ref set, whatever the caller's event) keeps macos-15."""
+        for job in ("mac", "smoke-mac"):
+            self.assertEqual(self.jobs[job]["runs-on"], self.MAC_RUNS_ON, job)
+        runs_on = self.jobs["mac"]["runs-on"]
+        self.assertEqual(self.evaluate_mac_runs_on(runs_on, "", ""), "macos-15")
+        self.assertEqual(self.evaluate_mac_runs_on(runs_on, "editsyn-tart", ""), "editsyn-tart")
+        self.assertEqual(
+            self.evaluate_mac_runs_on(runs_on, "editsyn-tart", "kdenlive-update/26.12"), "macos-15"
+        )
+        self.assertEqual(self.jobs["smoke-linux"]["runs-on"], "ubuntu-24.04")
+
     def test_version_matches_tag_first(self):
         for job, build in (("mac", "build-macos.sh"), ("linux", "build-linux.sh")):
             steps = self.jobs[job]["steps"]
@@ -105,7 +144,6 @@ class WorkflowTest(unittest.TestCase):
 
     def test_build_jobs(self):
         mac, linux = self.jobs["mac"], self.jobs["linux"]
-        self.assertEqual(mac["runs-on"], "macos-15")
         self.assertEqual(linux["runs-on"], "ubuntu-24.04")
         self.assertEqual(mac["timeout-minutes"], 240)
         self.assertEqual(linux["timeout-minutes"], 240)

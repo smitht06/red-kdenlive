@@ -29,7 +29,11 @@ concurrency:
 jobs:
   mac:
     name: mac (EditSyn.app and DMG)
-    runs-on: macos-15
+    # The repository variable MAC_RUNNER (a self-hosted label, such as editsyn-tart) moves the
+    # Mac jobs of tag pushes and manual runs to a Tart VM on the developer's Mac when GitHub has
+    # no Mac runner; calls from kdenlive-update (inputs.ref set) always keep macos-15.
+    # dev-docs/releasing.md, "Mac builds on your own Mac (Tart VM)".
+    runs-on: ${{ vars.MAC_RUNNER != '' && inputs.ref == '' && vars.MAC_RUNNER || 'macos-15' }}
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -249,7 +253,8 @@ jobs:
   # clean runner: the hardened runtime only shows its problems once the app is signed.
   smoke-mac:
     needs: mac
-    runs-on: macos-15
+    # MAC_RUNNER: see the mac job.
+    runs-on: ${{ vars.MAC_RUNNER != '' && inputs.ref == '' && vars.MAC_RUNNER || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
