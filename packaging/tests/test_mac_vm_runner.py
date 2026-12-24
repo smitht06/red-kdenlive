@@ -318,6 +318,18 @@ class MacVmRunnerTest(unittest.TestCase):
             self.assertFalse([a for a in argv if a.startswith("--dir")], argv)
             self.assertFalse([a for a in argv if a.startswith("--net-softnet-allow")], argv)
 
+    def test_mv9_public_dns_before_the_runner(self):
+        """MV-9: softnet blocks the host, which is also the VM's DHCP DNS server, so public DNS
+        servers are set in the VM before its runner starts."""
+        h = self.harness(jobs=[job("mac")])
+        self.assertEqual(h.main(), 0)
+        execs = h.tart("exec")
+        dns = [i for i, a in enumerate(execs) if "networksetup -setdnsservers" in " ".join(a)]
+        runner = [i for i, a in enumerate(execs) if "-i" in a]
+        self.assertEqual(len(dns), 1)
+        self.assertIn("1.1.1.1 8.8.8.8", " ".join(execs[dns[0]]))
+        self.assertLess(dns[0], runner[0])
+
     def assert_refused(self, h, *fragments):
         self.assertEqual(h.main(), 1)
         for fragment in fragments:

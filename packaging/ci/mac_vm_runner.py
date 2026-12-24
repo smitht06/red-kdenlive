@@ -50,6 +50,14 @@ VM_PREFIX = "editsyn-runner-"
 # Inside the VM: the runner config arrives on stdin, never on the tart exec command line.
 START_RUNNER = 'read -r c; exec ' + RUNNER + ' --jitconfig "$c"'
 
+# Softnet blocks the host, which is also the DNS server the VM gets from DHCP: point every
+# network service of the VM at public resolvers instead (the image's admin has passwordless sudo).
+PUBLIC_DNS = "1.1.1.1 8.8.8.8"
+SET_DNS = (
+    'networksetup -listallnetworkservices | tail -n +2 | sed "s/^\\*//" | '
+    'while IFS= read -r s; do sudo -n networksetup -setdnsservers "$s" ' + PUBLIC_DNS + '; done'
+)
+
 
 class SetupError(Exception):
     """The Mac isn't set up to run the VM; the message says how to fix it."""
@@ -184,6 +192,8 @@ def serve_one(repo: str, label: str, poll: float, runner_wait: float) -> None:
             if time.monotonic() > deadline:
                 raise RuntimeError(f"{name}: no answer from the VM's guest agent in {AGENT_WAIT} s")
             time.sleep(poll)
+        if run(["tart", "exec", name, "/bin/bash", "-c", SET_DNS]).returncode != 0:
+            raise RuntimeError(f"{name}: could not set the VM's DNS servers")
         say(f"{name}: runner started, waiting for its job")
         runner = subprocess.Popen(
             ["tart", "exec", "-i", name, "/bin/bash", "-c", START_RUNNER],
