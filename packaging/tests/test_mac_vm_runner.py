@@ -328,7 +328,7 @@ class MacVmRunnerTest(unittest.TestCase):
     def test_mv10_no_tart(self):
         """MV-10: without Tart nothing starts, and the install command is named."""
         self.assert_refused(self.harness(no_tart=True, jobs=[job("mac")]),
-                            "brew install cirruslabs/cli/tart")
+                            "brew install openai/tools/tart")
 
     def test_mv10_no_gh_login(self):
         """MV-10: without a gh login nothing starts."""

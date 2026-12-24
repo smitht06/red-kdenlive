@@ -93,7 +93,7 @@ def softnet_ready() -> bool:
 
 def preflight(repo: str) -> None:
     if not shutil.which("tart"):
-        raise SetupError("Tart is not installed: brew install cirruslabs/cli/tart")
+        raise SetupError("Tart is not installed: brew install openai/tools/tart")
     if not shutil.which("gh") or run(["gh", "auth", "status"]).returncode != 0:
         raise SetupError("gh is not logged in: gh auth login")
     if run(["gh", "api", f"repos/{repo}/actions/runners", "--jq", ".total_count"]).returncode != 0:

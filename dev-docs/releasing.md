@@ -240,9 +240,14 @@ gets your GitHub token. The weekly Kdenlive update builds always stay on GitHub'
 
 One-time setup:
 
-1. `brew install cirruslabs/cli/tart` (it brings `softnet`, the VM's network isolation).
+1. Tart and softnet (the VM's network isolation) moved from Cirrus Labs to OpenAI's
+   tap. Trust just those two formulae, then install:
+   `brew trust --formula openai/tools/softnet`, `brew trust --formula openai/tools/tart`,
+   `brew install openai/tools/tart`.
 2. Softnet needs root to set up the VM's network:
-   `sudo chown root:wheel "$(which softnet)"` and `sudo chmod u+s "$(which softnet)"`.
+   `sudo chown root:wheel "$(which softnet)"` and `sudo chmod u+s "$(which softnet)"`
+   (both follow Homebrew's link to the real file). Repeat this after `brew upgrade`
+   installs a new softnet; the script says so when it's needed.
 3. Leave 100 GiB free: the first run pulls the VM image (about 64 GiB) into `~/.tart`.
 4. `gh auth login` as the repository's owner: the script asks GitHub for the single-use
    runners with that login.
