@@ -41,6 +41,12 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
+      # Craft needs Python 3.11+. GitHub's Mac image has it first on PATH, but a Tart VM's
+      # python3 is Xcode's 3.9, so the build brings its own on every runner.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
       # Before anything is built: a tag must name the version in CMakeLists.txt.
       - name: Version
         run: |

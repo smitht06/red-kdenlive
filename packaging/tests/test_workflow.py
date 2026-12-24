@@ -26,6 +26,7 @@ PINNED = {
     "softprops/action-gh-release": "3bb12739c298aeb8a4eeaf626c5b8d85266b0e65",
     "cloudflare/wrangler-action": "953926a2e2182532811c01a25e53647d93bf07c0",
     "webfactory/ssh-agent": "e83874834305fe9a4a2997156cb26c5de65a8555",
+    "actions/setup-python": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
 }
 
 
@@ -132,6 +133,15 @@ class WorkflowTest(unittest.TestCase):
             self.evaluate_mac_runs_on(runs_on, "editsyn-tart", "kdenlive-update/26.12"), "macos-15"
         )
         self.assertEqual(self.jobs["smoke-linux"]["runs-on"], "ubuntu-24.04")
+
+    def test_mac_build_sets_up_python_for_craft(self):
+        """Craft needs Python 3.11+; a VM runner's python3 may be Xcode's 3.9, so the Mac build
+        installs its own before Craft runs, the same on GitHub's Macs and in the Tart VM."""
+        steps = self.jobs["mac"]["steps"]
+        setup = [i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/setup-python@")]
+        self.assertEqual(len(setup), 1)
+        self.assertEqual(str(steps[setup[0]]["with"]["python-version"]), "3.13")
+        self.assertLess(setup[0], index_of(steps, "build-macos.sh"))
 
     def test_version_matches_tag_first(self):
         for job, build in (("mac", "build-macos.sh"), ("linux", "build-linux.sh")):
