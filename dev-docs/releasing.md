@@ -225,6 +225,39 @@ The apt repository and the Homebrew tap only update from a passing `apt-repo` or
 `homebrew` run. Until then they stay on the previous version, so `apt upgrade` and
 `brew upgrade` simply don't offer the broken release.
 
+A Mac job cancelled after 15 minutes with no steps and the note "The job was not
+acquired by Runner of type hosted" means GitHub had no Mac runner free. Re-run failed
+jobs later, or build the Mac packages on your own Mac (next section).
+
+## Mac builds on your own Mac (Tart VM)
+
+When GitHub's Mac runners are unavailable, the `mac` and `smoke-mac` jobs of tag
+pushes and **Run workflow** can run in a throwaway macOS VM on your Apple silicon Mac.
+`packaging/ci/mac_vm_runner.py` clones a fresh macOS 15 + Xcode VM for each job, gives
+it a single-use runner, and deletes the VM when the job ends. The VM reaches the
+internet but not your local network or your Mac, shares no folder with it, and never
+gets your GitHub token. The weekly Kdenlive update builds always stay on GitHub's Macs.
+
+One-time setup:
+
+1. `brew install cirruslabs/cli/tart` (it brings `softnet`, the VM's network isolation).
+2. Softnet needs root to set up the VM's network:
+   `sudo chown root:wheel "$(which softnet)"` and `sudo chmod u+s "$(which softnet)"`.
+3. Leave 100 GiB free: the first run pulls the VM image (about 64 GiB) into `~/.tart`.
+4. `gh auth login` as the repository's owner: the script asks GitHub for the single-use
+   runners with that login.
+
+Switch the Mac jobs to the VM with `gh variable set MAC_RUNNER --body editsyn-tart`,
+and back to GitHub's Macs with `gh variable delete MAC_RUNNER`. Only workflows run
+after the change follow it, and only from commits whose `release.yml` has the switch.
+
+For each release (or test run), after pushing the tag: run
+`python3 packaging/ci/mac_vm_runner.py` and leave it open. It serves the Mac build, then
+the Mac smoke test in a second fresh VM, and exits 5 minutes after the last Mac job.
+Your Mac must stay awake meanwhile (`caffeinate -i python3 packaging/ci/mac_vm_runner.py`).
+Ctrl-C is safe: it deletes the VM and the runner first. If the script is not running,
+the Mac jobs wait (GitHub cancels them after 24 hours).
+
 ## Renewing the Developer ID certificate
 
 The certificate lasts five years. Renew it as ChatterSyn's
